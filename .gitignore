@@ -1,2 +1,9 @@
+node_modules/
+dist/
+.env
+.venv/
+__pycache__/
+scratch/
+output/
 diff.txt
 diff_utf8.txt

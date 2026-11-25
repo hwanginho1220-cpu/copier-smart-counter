@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>헬름 협곡: 최후의 성채 - 3D 중세 공성전 타워 디펜스</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- 3D Three.js 전장 렌더링 컨테이너 -->
+  <div id="battlefield-canvas"></div>
+
+  <!-- 3D -> 2D 플로팅 데미지 팝업 및 적군 체력바 레이어 -->
+  <div id="floating-layer"></div>
+
+  <!-- 성문 내구도 30% 이하 화재 위기 비네팅 연출 -->
+  <div id="crisis-vignette"></div>
+
+  <!-- 상단 양피지 & 철제 프레임 중세 HUD -->
+  <header class="top-hud-bar">
+    <div class="brand-block">
+      <span class="brand-crest">🏰</span>
+      <div>
+        <div class="brand-title">헬름 협곡 : 최후의 성채</div>
+      </div>
+      <select id="difficulty-select" class="difficulty-select" aria-label="난이도 선택">
+        <option value="lord">난이도: 영주 (일반 · 10웨이브)</option>
+        <option value="commander" selected>난이도: 사령관 (숙련 · 15웨이브)</option>
+        <option value="legend">난이도: 전설 (헬름 협곡 · 15웨이브)</option>
+      </select>
+    </div>
+
+    <div class="hud-status-group">
+      <div class="hud-pill">
+        <span class="label">공성 웨이브</span>
+        <span class="val" id="hud-wave">1 / 15</span>
+      </div>
+
+      <div class="hud-pill">
+        <span class="label">잔여 적군</span>
+        <span class="val" id="hud-enemies">0기</span>
+      </div>
+
+      <!-- 성문 내구도 게이지 -->
+      <div class="gate-hp-box">
+        <div class="gate-hp-head">
+          <span>🚪 성문 내구도</span>
+          <span id="hud-gate-text">1000 / 1000 (100%)</span>
+        </div>
+        <div class="gate-bar-track">
+          <div id="hud-gate-bar" class="gate-bar-fill"></div>
+        </div>
+      </div>
+
+      <div class="hud-pill gold-pill">
+        <span class="label">🪙 금화</span>
+        <span class="val" id="hud-gold">420</span>
+      </div>
+
+      <div class="hud-pill supply-pill">
+        <span class="label">📦 보급품</span>
+        <span class="val" id="hud-supplies">85</span>
+      </div>
+    </div>
+
+    <div class="hud-controls-group">
+      <div class="speed-btn-group">
+        <button type="button" class="hud-ctrl-btn active" data-speed="1">1x</button>
+        <button type="button" class="hud-ctrl-btn" data-speed="2">2x</button>
+        <button type="button" class="hud-ctrl-btn" data-speed="3">3x</button>
+      </div>
+      <button type="button" class="hud-ctrl-btn" id="btn-pause">⏸️ 일시정지</button>
+      <button type="button" class="hud-ctrl-btn" id="btn-cam-reset" title="전체 전장 시점">🎥 전장 시점</button>
+      <button type="button" class="hud-ctrl-btn" id="btn-cam-gate" title="성문 방어 시점">🚪 성문 시점</button>
+      <button type="button" class="hud-ctrl-btn" id="btn-sound">🔊 사운드</button>
+      <button type="button" class="hud-ctrl-btn" id="btn-guide">📜 공성 교범</button>
+    </div>
+  </header>
+
+  <!-- 중앙 상단 웨이브 알림, 성문 30% 이하 화재 경고 및 전장 이벤트 배너 -->
+  <div class="center-banners-wrap">
+    <div class="wave-status-banner">
+      <div id="wave-status-title">🏰 헬름 협곡 방어전 준비</div>
+      <div id="wave-status-sub">마우스 드래그로 시점 회전, 우클릭 드래그(또는 WASD)로 이동, 휠로 줌인/줌아웃이 가능합니다.</div>
+    </div>
+
+    <div id="gate-crisis-alert" class="gate-crisis-alert hidden">
+      🔥 성문 붕괴 위기! 성문 내구도가 30% 이하입니다! 하단의 [성문 긴급 수리 &amp; 사기 진작] 스킬을 발동하세요!
+    </div>
+
+    <div id="midwave-event-banner" class="midwave-event-banner hidden">
+      <div>
+        <div id="event-banner-title">전장 이벤트</div>
+        <div id="event-banner-desc">이벤트 설명</div>
+      </div>
+      <button type="button" id="event-banner-btn" class="medieval-btn btn-gold hidden" style="width:auto; white-space:nowrap;">
+        즉시 수령
+      </button>
+    </div>
+  </div>
+
+  <!-- 우측 전술 타워 배치 · 3단계 업그레이드 · 최종 2종 특화 진화 패널 -->
+  <aside class="tactical-side-panel">
+    <div class="tactical-panel-header">
+      <div id="tactical-slot-title">방어 진지 선택</div>
+      <span id="tactical-slot-badge" class="slot-type-badge">3D 전장의 슬롯을 클릭하세요</span>
+    </div>
+    <div id="tactical-panel-body" class="tactical-panel-body"></div>
+  </aside>
+
+  <!-- 하단 지휘관 액티브 스킬 바 및 웨이브 출격 컨트롤 -->
+  <footer class="bottom-command-bar">
+    <div class="commander-skills-group">
+      <button type="button" class="skill-btn" id="btn-skill-fire">
+        <span class="skill-icon">🏹</span>
+        <div>
+          <div class="skill-name">불화살 일제 사격 [1]</div>
+          <div class="skill-sub" id="skill-fire-status">보급품 35 · 기름에 젖은 적 거대 화염 폭발!</div>
+        </div>
+      </button>
+
+      <button type="button" class="skill-btn" id="btn-skill-repair">
+        <span class="skill-icon">🛡️</span>
+        <div>
+          <div class="skill-name">성문 긴급 수리 &amp; 사기 진작 [2]</div>
+          <div class="skill-sub" id="skill-repair-status">보급품 40 · 성문 +260 수리 &amp; 타워 기절 해제·공속 +38%</div>
+        </div>
+      </button>
+    </div>
+
+    <button type="button" class="wave-launch-btn" id="btn-start-wave">
+      ⚔️ WAVE 1 전투 개시 [Space]
+    </button>
+  </footer>
+
+  <!-- 게임 종료 (승리 / 패배) 및 MVP 타워 통계 & 난이도 선택 모달 -->
+  <div id="result-modal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h2 id="result-modal-title" class="victory-title">🏆 헬름 협곡 방어전 승리!</h2>
+      <p id="result-modal-subtitle">전투 결과 요약</p>
+
+      <div id="result-stats-grid" class="result-stats-grid"></div>
+
+      <!-- MVP 수훈 타워 카드 -->
+      <div id="result-mvp-card" class="result-mvp-card"></div>
+
+      <!-- 타워별 누적 피해량 기여도 통계 -->
+      <div id="result-tower-chart" class="result-tower-chart"></div>
+
+      <div style="text-align:center; font-size:0.84rem; color:var(--gold-accent); margin-bottom:8px; font-weight:700;">
+        ⚔️ 새로운 공성전 난이도 선택 및 재출격
+      </div>
+      <div class="difficulty-replay-group">
+        <button type="button" class="medieval-btn" data-start-diff="lord">
+          🛡️ 영주 (일반)<br/><small>10웨이브 · 입문</small>
+        </button>
+        <button type="button" class="medieval-btn btn-gold" data-start-diff="commander">
+          ⚔️ 사령관 (숙련)<br/><small>15웨이브 · 표준</small>
+        </button>
+        <button type="button" class="medieval-btn btn-crimson" data-start-diff="legend">
+          👹 전설 (헬름 협곡)<br/><small>15웨이브 · 극한</small>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 공성 전술 및 상성 시너지 교범 모달 -->
+  <div id="guide-modal" class="modal-overlay hidden">
+    <div class="modal-card">
+      <h2 class="victory-title" style="margin-bottom:12px;">📜 헬름 협곡 공성 방어 전술 교범</h2>
+
+      <div class="guide-section">
+        <h4>1. 입체 지형과 고지대 성루 보너스</h4>
+        <p>• <strong>높은 성벽 위(성루 - 푸른색 슬롯)</strong>에 <strong>🏹 궁수 망루</strong>를 배치하면 고지대 시야 확보로 <strong>사거리가 +30% 증가</strong>합니다.<br/>
+        • <strong>지상 요충지(황금색 슬롯)</strong>는 2갈래 진흙 협곡 길목과 맞닿아 있어 <strong>🏺 끓는 기름 가마솥</strong>과 <strong>🎯 발리스타 포대</strong> 배치에 최적입니다.</p>
+      </div>
+
+      <div class="guide-section">
+        <h4>2. 타워 4종 상성 &amp; 🔥 기름-화염 대폭발 시너지</h4>
+        <p>• <strong>🏺 끓는 기름 가마솥 + ☄️ 트레뷰셋 투석기 (핵심 시너지)</strong>: 가마솥이 진흙 길목에 기름 웅덩이를 부어 적들을 <strong>[기름 범벅 (이속 55% 감소)]</strong>으로 만든 뒤, 트레뷰셋 화염 바위나 지휘관의 <strong>[불화살 일제 사격]</strong>이 적중하면 <strong>2.5배 피해와 반경 1.8배의 [거대 화염 폭발 시너지]</strong>가 터집니다!<br/>
+        • <strong>🎯 발리스타/대포 포대</strong>: 화살 피해를 50% 반감시키는 <strong>방패병</strong>과 성문을 직격하는 <strong>공성추·공성탑·거대 트롤 보스</strong>에게 <strong>2.2~2.7배 치명타</strong>를 입힙니다.<br/>
+        • <strong>🌟 3단계 업그레이드 &amp; 2종 최종 특화 진화</strong>: 모든 타워는 Lv.3 달성 후 두 가지 최종 특화 진화 트리(A/B) 중 하나로 각성할 수 있습니다.</p>
+      </div>
+
+      <div class="guide-section">
+        <h4>3. 무작위 전장 이벤트 &amp; 5웨이브 트롤 보스</h4>
+        <p>• 웨이브 도중 <strong>🌑 야간 기습 횃불 모드</strong>(적 가속 + 금화 보상 25% 증가), <strong>🐎 황금 보급 마차</strong>(클릭 시 금화·보급품 대량 획득), <strong>☄️ 적 투석기 포격</strong>(아군 타워 일시 기절 - 타워 클릭 또는 수리 스킬로 즉시 해제)이 발생합니다.<br/>
+        • <strong>5웨이브마다 거대 공성 트롤 보스</strong>가 출현해 전쟁 포효로 적군을 가속하므로 보급품을 아껴 지휘관 스킬로 대응하세요.</p>
+      </div>
+
+      <button type="button" class="medieval-btn btn-gold" data-close-modal="guide-modal">
+        ⚔️ 전장으로 복귀
+      </button>
+    </div>
+  </div>
+
+  <!-- Three.js r128 및 모듈별 스크립트 로드 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/world3d.js"></script>
+  <script src="js/enemies.js"></script>
+  <script src="js/towers.js"></script>
+  <script src="js/events.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/vfx.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
