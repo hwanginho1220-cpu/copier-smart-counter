@@ -12,8 +12,103 @@
     CATEGORIES: 'pm_custom_categories_v1',
     GEMINI_KEY: 'pm_gemini_api_key_v1',
     WORKSPACE: 'pm_cloud_workspace_v1',
-    MY_COMPANY: 'pm_my_company_name_v1'
+    MY_COMPANY: 'pm_my_company_name_v1',
+    HISTORY_VIEW_MODE: 'pm_history_view_mode_v1'
   };
+
+  // ==================== IndexedDB 대용량 저장소 (브라우저 용량 초과 오류 원천 해결) ====================
+  var IDB_NAME = 'PurchaseManagerLocalDB';
+  var IDB_VERSION = 1;
+  var IDB_STORE_RECORDS = 'records';
+  var idbInstance = null;
+  var idbAvailable = typeof window !== 'undefined' && !!window.indexedDB;
+
+  function openLocalIdb() {
+    if (!idbAvailable) return Promise.resolve(null);
+    if (idbInstance) return Promise.resolve(idbInstance);
+    return new Promise(function (resolve) {
+      try {
+        var req = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = function (e) {
+          var db = e.target.result;
+          if (!db.objectStoreNames.contains(IDB_STORE_RECORDS)) {
+            db.createObjectStore(IDB_STORE_RECORDS, { keyPath: 'id' });
+          }
+        };
+        req.onsuccess = function (e) {
+          idbInstance = e.target.result;
+          resolve(idbInstance);
+        };
+        req.onerror = function () {
+          idbAvailable = false;
+          resolve(null);
+        };
+      } catch (err) {
+        idbAvailable = false;
+        resolve(null);
+      }
+    });
+  }
+
+  function saveRecordsToIndexedDB(recordsList) {
+    if (!idbAvailable || !Array.isArray(recordsList)) return Promise.resolve(false);
+    return openLocalIdb().then(function (db) {
+      if (!db) return false;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([IDB_STORE_RECORDS], 'readwrite');
+          var store = tx.objectStore(IDB_STORE_RECORDS);
+          store.clear();
+          recordsList.forEach(function (rec) {
+            if (rec && rec.id) {
+              store.put(rec);
+            }
+          });
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { resolve(false); };
+        } catch (err) {
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  function loadRecordsFromIndexedDB() {
+    if (!idbAvailable) return Promise.resolve([]);
+    return openLocalIdb().then(function (db) {
+      if (!db) return [];
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction([IDB_STORE_RECORDS], 'readonly');
+          var store = tx.objectStore(IDB_STORE_RECORDS);
+          var req = store.getAll();
+          req.onsuccess = function () {
+            resolve(Array.isArray(req.result) ? req.result : []);
+          };
+          req.onerror = function () {
+            resolve([]);
+          };
+        } catch (err) {
+          resolve([]);
+        }
+      });
+    });
+  }
+
+  function stripPhotosForLightCache(recordsList) {
+    return (recordsList || []).map(function (r) {
+      if (!r) return r;
+      var copy = {};
+      Object.keys(r).forEach(function (k) {
+        if (k !== 'photoDataUrl') {
+          copy[k] = r[k];
+        }
+      });
+      copy.hasPhotoCachedInIdb = Boolean(r.photoDataUrl || r.hasPhotoCachedInIdb);
+      copy.photoDataUrl = '';
+      return copy;
+    });
+  }
 
   var DEFAULT_CATEGORIES = [
     '복사기 부품',
@@ -45,6 +140,12 @@
     db: null,
     unsubscribeSnapshot: null,
     isCloudConnected: false
+  };
+
+  var historyViewState = {
+    mode: 'vendor', // 'vendor' | 'month' | 'list'
+    sortBy: 'amount_desc', // 'amount_desc' | 'date_desc' | 'count_desc' | 'name_asc'
+    collapsedGroups: {}
   };
 
   // ==================== 유틸리티 함수 ====================
@@ -93,12 +194,16 @@
     }
   }
 
-  // ==================== 로컬 스토리지 관리 ====================
+  // ==================== 로컬 스토리지 + IndexedDB 대용량 저장 관리 ====================
   function loadLocalData() {
+    var hadLegacyPhotosInLs = false;
     try {
       var rawRecords = localStorage.getItem(STORAGE_KEYS.RECORDS);
       state.records = rawRecords ? JSON.parse(rawRecords) : [];
       if (!Array.isArray(state.records)) state.records = [];
+      hadLegacyPhotosInLs = state.records.some(function (r) {
+        return r && r.photoDataUrl && r.photoDataUrl.length > 200;
+      });
     } catch (e) {
       state.records = [];
     }
@@ -138,18 +243,72 @@
       if (savedMyCompany && savedMyCompany.trim()) {
         state.myCompanyName = savedMyCompany.trim();
       }
+      var savedViewMode = localStorage.getItem(STORAGE_KEYS.HISTORY_VIEW_MODE);
+      if (savedViewMode === 'vendor' || savedViewMode === 'month' || savedViewMode === 'list') {
+        historyViewState.mode = savedViewMode;
+      }
     } catch (e) {
       // ignore storage errors
     }
 
     cleanupAndMergeDuplicateVendors(false);
+
+    // 구버전 localStorage에 사진이 통째로 들어있던 경우 즉시 IndexedDB로 이관하고 localStorage 공간 확보
+    if (hadLegacyPhotosInLs) {
+      saveLocalRecords();
+    }
+  }
+
+  function hydrateRecordsFromIndexedDB() {
+    return loadRecordsFromIndexedDB().then(function (idbRecords) {
+      if (!Array.isArray(idbRecords) || idbRecords.length === 0) {
+        if (state.records.length > 0) {
+          saveRecordsToIndexedDB(state.records);
+        }
+        return;
+      }
+
+      var changed = false;
+      idbRecords.forEach(function (idbRec) {
+        if (!idbRec || !idbRec.id) return;
+        var idx = state.records.findIndex(function (r) { return r && r.id === idbRec.id; });
+        if (idx === -1) {
+          state.records.push(idbRec);
+          changed = true;
+        } else {
+          var cur = state.records[idx];
+          var curTime = cur.updatedAt || '';
+          var idbTime = idbRec.updatedAt || '';
+          if (idbTime > curTime) {
+            state.records[idx] = idbRec;
+            changed = true;
+          } else if (!cur.photoDataUrl && idbRec.photoDataUrl) {
+            cur.photoDataUrl = idbRec.photoDataUrl;
+            changed = true;
+          }
+        }
+      });
+
+      if (changed) {
+        cleanupAndMergeDuplicateVendors(false);
+        renderAllViews();
+      }
+    }).catch(function () {});
   }
 
   function saveLocalRecords() {
+    // 1) 대용량 IndexedDB에 사진 포함 전체 레코드를 안전하게 저장 (용량 제한 문제 원천 차단)
+    saveRecordsToIndexedDB(state.records);
+
+    // 2) localStorage에는 사진 데이터를 제외한 초경량 메타데이터만 저장하여 5MB 초과 오류를 원천 방지
     try {
-      localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(state.records));
+      var lightRecords = stripPhotosForLightCache(state.records);
+      localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(lightRecords));
     } catch (e) {
-      showToast('브라우저 저장소 용량이 부족합니다. 오래된 사진 내역을 백업 후 정리해주세요.', 'error');
+      // localStorage가 다른 데이터로 가득 찬 경우 레코드 캐시 키만 비워 설정 저장 공간을 보호 (에러 알림 표시 안 함)
+      try {
+        localStorage.removeItem(STORAGE_KEYS.RECORDS);
+      } catch (e2) {}
     }
   }
 
@@ -1663,7 +1822,7 @@
             '<div class="flex flex-wrap items-center gap-1.5 mb-1">' +
               '<span class="text-xs font-bold text-slate-500 font-mono">' + escapeHtml(r.date) + '</span>' +
               getCategoryBadgeHtml(r.category) +
-              '<span class="text-xs font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">🏢 ' + escapeHtml(r.vendor) + '</span>' +
+              '<button type="button" data-vendor="' + escapeHtml(r.vendor || '기타') + '" class="btn-card-filter-vendor text-xs font-extrabold text-slate-900 bg-slate-100 hover:bg-blue-100 hover:text-blue-800 px-2 py-0.5 rounded-md transition cursor-pointer" title="클릭하여 이 업체 내역만 보기">🏢 ' + escapeHtml(r.vendor) + '</button>' +
               (r.payment ? '<span class="text-[11px] text-slate-400">' + escapeHtml(r.payment) + '</span>' : '') +
             '</div>' +
             '<div class="text-sm sm:text-base font-extrabold text-slate-900 break-words">' + escapeHtml(r.summary) + '</div>' +
@@ -1708,6 +1867,15 @@
         deleteRecord(id);
       });
     });
+
+    container.querySelectorAll('.btn-card-filter-vendor').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var vName = el.getAttribute('data-vendor');
+        if (vName) {
+          jumpToHistoryByVendor(vName);
+        }
+      });
+    });
   }
 
   function getSortedRecords() {
@@ -1730,10 +1898,57 @@
       return acc + (Number(cur.amount) || 0);
     }, 0);
 
+    var uniqueVendors = {};
+    var photoCount = 0;
+    state.records.forEach(function (r) {
+      if (!r) return;
+      uniqueVendors[r.vendor || '기타'] = true;
+      if (r.photoDataUrl) photoCount += 1;
+    });
+    var vendorTotalCount = Object.keys(uniqueVendors).length;
+
     var countEl = document.getElementById('header-month-count');
     var totalEl = document.getElementById('header-month-total');
+    var totalCountEl = document.getElementById('header-total-count');
+    var vendorCountEl = document.getElementById('header-vendor-count');
+    var navHistoryBadge = document.getElementById('nav-badge-history');
+    var navVendorsBadge = document.getElementById('nav-badge-vendors');
+    var storagePhotoEl = document.getElementById('storage-photo-count');
+
     if (countEl) countEl.textContent = monthRecords.length + '건';
     if (totalEl) totalEl.textContent = formatNumber(monthSum) + '원';
+    if (totalCountEl) totalCountEl.textContent = state.records.length + '건';
+    if (vendorCountEl) vendorCountEl.textContent = vendorTotalCount + '개 업체';
+    if (navHistoryBadge) navHistoryBadge.textContent = String(state.records.length);
+    if (navVendorsBadge) navVendorsBadge.textContent = String(vendorTotalCount);
+    if (storagePhotoEl) storagePhotoEl.textContent = '내역 ' + state.records.length + '건 · 사진 ' + photoCount + '장';
+
+    renderVendorDatalist();
+  }
+
+  function renderVendorDatalist() {
+    var dl = document.getElementById('vendor-datalist');
+    if (!dl) return;
+    var seen = {};
+    var names = [];
+    state.records.forEach(function (r) {
+      if (r && r.vendor && !seen[r.vendor]) {
+        seen[r.vendor] = true;
+        names.push(r.vendor);
+      }
+    });
+    state.vendors.forEach(function (v) {
+      if (v && !seen[v]) {
+        seen[v] = true;
+        names.push(v);
+      }
+    });
+    dl.innerHTML = '';
+    names.forEach(function (n) {
+      var opt = document.createElement('option');
+      opt.value = n;
+      dl.appendChild(opt);
+    });
   }
 
   function renderRecentPreview() {
@@ -1764,9 +1979,19 @@
     var startEl = document.getElementById('filter-start-date');
     var endEl = document.getElementById('filter-end-date');
     var monthEl = document.getElementById('filter-month');
+    var periodEl = document.getElementById('filter-quick-period');
     if (!startEl || !endEl) return;
 
     if (monthEl) monthEl.value = '';
+
+    if (!rangeKey || rangeKey === 'ALL') {
+      startEl.value = '';
+      endEl.value = '';
+      if (periodEl) periodEl.value = 'ALL';
+      clearQuickDateRangeHighlight();
+      renderHistoryList();
+      return;
+    }
 
     var now = new Date();
     var endStr = formatDateObj(now);
@@ -1798,6 +2023,9 @@
 
     startEl.value = startStr;
     endEl.value = endStr;
+    if (periodEl && periodEl.value !== rangeKey) {
+      periodEl.value = rangeKey;
+    }
 
     document.querySelectorAll('.btn-quick-date-range').forEach(function (btn) {
       if (btn.getAttribute('data-range') === rangeKey) {
@@ -1818,12 +2046,14 @@
 
   function getFilteredRecords() {
     var kwEl = document.getElementById('filter-keyword');
+    var vendorEl = document.getElementById('filter-vendor');
     var catEl = document.getElementById('filter-category');
     var monthEl = document.getElementById('filter-month');
     var startEl = document.getElementById('filter-start-date');
     var endEl = document.getElementById('filter-end-date');
 
     var kw = (kwEl && kwEl.value.trim()) ? kwEl.value.trim().toLowerCase() : '';
+    var selectedVendor = (vendorEl && vendorEl.value) ? vendorEl.value : 'ALL';
     var cat = (catEl && catEl.value) ? catEl.value : 'ALL';
     var month = (monthEl && monthEl.value) ? monthEl.value : '';
     var startDate = (startEl && startEl.value) ? startEl.value : '';
@@ -1831,6 +2061,7 @@
 
     return getSortedRecords().filter(function (r) {
       if (!r) return false;
+      if (selectedVendor !== 'ALL' && (r.vendor || '기타') !== selectedVendor) return false;
       if (cat !== 'ALL' && r.category !== cat) return false;
       if (month && (!r.date || r.date.slice(0, 7) !== month)) return false;
       if (startDate && (!r.date || r.date < startDate)) return false;
@@ -1850,6 +2081,161 @@
     if (!ym || ym.length < 7) return '날짜 미지정';
     var parts = ym.split('-');
     return parts[0] + '년 ' + parseInt(parts[1], 10) + '월';
+  }
+
+  function formatShortWon(amount) {
+    var n = Number(amount) || 0;
+    if (n >= 100000000) return (n / 100000000).toFixed(1).replace(/\.0$/, '') + '억';
+    if (n >= 10000) return Math.round(n / 10000).toLocaleString('ko-KR') + '만';
+    return formatNumber(n) + '원';
+  }
+
+  function renderVendorFilterAndQuickTabs() {
+    var vendorSelect = document.getElementById('filter-vendor');
+    var quickBar = document.getElementById('vendor-quick-tabs');
+    if (!vendorSelect && !quickBar) return;
+
+    var currentSelected = (vendorSelect && vendorSelect.value) ? vendorSelect.value : 'ALL';
+    var vendorMap = {};
+
+    state.records.forEach(function (r) {
+      if (!r) return;
+      var vName = r.vendor || '기타';
+      if (!vendorMap[vName]) vendorMap[vName] = { name: vName, count: 0, sum: 0, latestDate: '' };
+      vendorMap[vName].count += 1;
+      vendorMap[vName].sum += Number(r.amount) || 0;
+      if (r.date && r.date > vendorMap[vName].latestDate) {
+        vendorMap[vName].latestDate = r.date;
+      }
+    });
+
+    var sortedVendors = Object.keys(vendorMap).map(function (k) {
+      return vendorMap[k];
+    }).sort(function (a, b) {
+      if (b.sum !== a.sum) return b.sum - a.sum;
+      return b.count - a.count;
+    });
+
+    if (vendorSelect) {
+      vendorSelect.innerHTML = '';
+      var allOpt = document.createElement('option');
+      allOpt.value = 'ALL';
+      allOpt.textContent = '🏢 전체 업체 (' + sortedVendors.length + '개 · ' + state.records.length + '건)';
+      vendorSelect.appendChild(allOpt);
+
+      sortedVendors.forEach(function (v) {
+        var opt = document.createElement('option');
+        opt.value = v.name;
+        opt.textContent = v.name + ' (' + v.count + '건 · ' + formatNumber(v.sum) + '원)';
+        vendorSelect.appendChild(opt);
+      });
+
+      if (currentSelected !== 'ALL' && vendorMap[currentSelected]) {
+        vendorSelect.value = currentSelected;
+      } else {
+        vendorSelect.value = 'ALL';
+        currentSelected = 'ALL';
+      }
+    }
+
+    if (quickBar) {
+      var html =
+        '<button type="button" data-vendor="ALL" class="vendor-quick-btn shrink-0 text-xs px-3 py-1.5 rounded-full font-bold border transition ' +
+          (currentSelected === 'ALL'
+            ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+            : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200') +
+        '">전체 업체 (' + sortedVendors.length + ')</button>';
+
+      sortedVendors.forEach(function (v) {
+        var active = currentSelected === v.name;
+        html +=
+          '<button type="button" data-vendor="' + escapeHtml(v.name) + '" class="vendor-quick-btn shrink-0 text-xs px-3 py-1.5 rounded-full font-bold border transition ' +
+            (active
+              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+              : 'bg-blue-50/70 text-blue-900 border-blue-200 hover:bg-blue-100') +
+          '">🏢 ' + escapeHtml(v.name) + ' <span class="' + (active ? 'text-blue-100' : 'text-blue-600/80') + ' font-normal">(' + v.count + '건 · ' + formatShortWon(v.sum) + ')</span></button>';
+      });
+
+      quickBar.innerHTML = html;
+
+      quickBar.querySelectorAll('.vendor-quick-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var vVal = btn.getAttribute('data-vendor') || 'ALL';
+          if (vendorSelect) vendorSelect.value = vVal;
+          // 특정 업체 선택 시 해당 업체 그룹은 펼쳐진 상태로 보여줌
+          if (vVal !== 'ALL') {
+            delete historyViewState.collapsedGroups['v:' + vVal];
+          }
+          renderHistoryList();
+        });
+      });
+    }
+  }
+
+  function updateHistoryViewModeUI() {
+    document.querySelectorAll('.btn-history-view-mode').forEach(function (btn) {
+      var mode = btn.getAttribute('data-view-mode');
+      if (mode === historyViewState.mode) {
+        btn.className = 'btn-history-view-mode px-3 py-1.5 rounded-lg text-xs font-extrabold bg-blue-600 text-white shadow-xs transition flex items-center gap-1';
+      } else {
+        btn.className = 'btn-history-view-mode px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 transition flex items-center gap-1';
+      }
+    });
+
+    var toggleAllBtn = document.getElementById('btn-toggle-all-groups');
+    if (toggleAllBtn) {
+      if (historyViewState.mode === 'list') {
+        toggleAllBtn.classList.add('hidden');
+      } else {
+        toggleAllBtn.classList.remove('hidden');
+      }
+    }
+
+    var sortEl = document.getElementById('history-sort-by');
+    if (sortEl) {
+      sortEl.value = historyViewState.sortBy;
+    }
+  }
+
+  function updateAdvancedFilterBadge() {
+    var catEl = document.getElementById('filter-category');
+    var monthEl = document.getElementById('filter-month');
+    var startEl = document.getElementById('filter-start-date');
+    var endEl = document.getElementById('filter-end-date');
+    var badge = document.getElementById('advanced-filter-badge');
+    var kwEl = document.getElementById('filter-keyword');
+    var clearKwBtn = document.getElementById('btn-clear-keyword');
+
+    if (clearKwBtn && kwEl) {
+      if (kwEl.value.trim()) clearKwBtn.classList.remove('hidden');
+      else clearKwBtn.classList.add('hidden');
+    }
+
+    if (!badge) return;
+    var activeCount = 0;
+    if (catEl && catEl.value && catEl.value !== 'ALL') activeCount += 1;
+    if (monthEl && monthEl.value) activeCount += 1;
+    if ((startEl && startEl.value) || (endEl && endEl.value)) activeCount += 1;
+
+    if (activeCount > 0) {
+      badge.textContent = String(activeCount);
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  function jumpToHistoryByVendor(vendorName) {
+    if (!vendorName) return;
+    switchTab('history');
+    var vendorSelect = document.getElementById('filter-vendor');
+    renderVendorFilterAndQuickTabs();
+    if (vendorSelect) {
+      vendorSelect.value = vendorName;
+    }
+    delete historyViewState.collapsedGroups['v:' + vendorName];
+    renderHistoryList();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function renderMonthQuickTabs() {
@@ -1897,8 +2283,10 @@
         if (monthInput) monthInput.value = ym;
         var startEl = document.getElementById('filter-start-date');
         var endEl = document.getElementById('filter-end-date');
+        var periodEl = document.getElementById('filter-quick-period');
         if (startEl) startEl.value = '';
         if (endEl) endEl.value = '';
+        if (periodEl) periodEl.value = 'ALL';
         clearQuickDateRangeHighlight();
         renderHistoryList();
       });
@@ -1908,46 +2296,222 @@
   function renderHistoryList() {
     var container = document.getElementById('history-list-container');
     var countEl = document.getElementById('filtered-count');
+    var vendorCountEl = document.getElementById('filtered-vendor-count');
     var sumEl = document.getElementById('filtered-sum');
+    var focusBanner = document.getElementById('selected-vendor-focus-banner');
+    var focusNameEl = document.getElementById('focus-vendor-name');
+    var focusStatsEl = document.getElementById('focus-vendor-stats');
+    var vendorSelect = document.getElementById('filter-vendor');
+    var toggleAllBtn = document.getElementById('btn-toggle-all-groups');
+
     if (!container) return;
 
+    updateHistoryViewModeUI();
+    renderVendorFilterAndQuickTabs();
     renderMonthQuickTabs();
+    updateAdvancedFilterBadge();
 
     var filtered = getFilteredRecords();
-    var totalSum = filtered.reduce(function (acc, cur) {
-      return acc + (Number(cur.amount) || 0);
-    }, 0);
+    var totalSum = 0;
+    var filteredVendorSet = {};
+    filtered.forEach(function (r) {
+      totalSum += Number(r.amount) || 0;
+      filteredVendorSet[r.vendor || '기타'] = true;
+    });
 
     if (countEl) countEl.textContent = filtered.length + '건';
+    if (vendorCountEl) vendorCountEl.textContent = Object.keys(filteredVendorSet).length + '개 업체';
     if (sumEl) sumEl.textContent = formatNumber(totalSum) + '원';
+
+    var activeSingleVendor = (vendorSelect && vendorSelect.value && vendorSelect.value !== 'ALL') ? vendorSelect.value : '';
+    if (focusBanner) {
+      if (activeSingleVendor) {
+        focusBanner.classList.remove('hidden');
+        if (focusNameEl) focusNameEl.textContent = activeSingleVendor;
+        if (focusStatsEl) focusStatsEl.textContent = '조회된 내역 ' + filtered.length + '건 · 합계 ' + formatNumber(totalSum) + '원';
+      } else {
+        focusBanner.classList.add('hidden');
+      }
+    }
 
     if (filtered.length === 0) {
       container.innerHTML =
-        '<div class="bg-white rounded-2xl p-10 text-center text-sm text-slate-400 border border-slate-200">' +
-          '조건에 맞는 구매이력이 없습니다.' +
+        '<div class="bg-white rounded-2xl p-10 text-center text-sm text-slate-400 border border-slate-200 space-y-2">' +
+          '<div class="text-2xl">🔍</div>' +
+          '<div>조건에 맞는 구매이력이 없습니다.</div>' +
         '</div>';
       return;
     }
 
-    // 월별(YYYY-MM)로 그룹핑하여 섹션 헤더와 월 소계를 명확히 구분하여 렌더링
+    var mode = historyViewState.mode || 'vendor';
+    var sortBy = historyViewState.sortBy || 'amount_desc';
+
+    if (mode === 'vendor') {
+      // 업체(거래처)별 그룹핑 보기
+      var vGroups = [];
+      var vMap = {};
+
+      filtered.forEach(function (r) {
+        var vName = r.vendor || '기타';
+        if (!vMap[vName]) {
+          vMap[vName] = {
+            key: 'v:' + vName,
+            vendor: vName,
+            records: [],
+            sum: 0,
+            latestDate: '',
+            months: {}
+          };
+          vGroups.push(vMap[vName]);
+        }
+        var g = vMap[vName];
+        g.records.push(r);
+        g.sum += Number(r.amount) || 0;
+        if (r.date && r.date > g.latestDate) g.latestDate = r.date;
+        var ym = (r.date && r.date.length >= 7) ? r.date.slice(0, 7) : '기타';
+        if (!g.months[ym]) g.months[ym] = { count: 0, sum: 0 };
+        g.months[ym].count += 1;
+        g.months[ym].sum += Number(r.amount) || 0;
+      });
+
+      vGroups.sort(function (a, b) {
+        if (sortBy === 'date_desc') return (b.latestDate || '').localeCompare(a.latestDate || '');
+        if (sortBy === 'count_desc') return b.records.length - a.records.length || b.sum - a.sum;
+        if (sortBy === 'name_asc') return a.vendor.localeCompare(b.vendor, 'ko');
+        return b.sum - a.sum || b.records.length - a.records.length;
+      });
+
+      var allCollapsed = vGroups.length > 0 && vGroups.every(function (g) {
+        return !!historyViewState.collapsedGroups[g.key];
+      });
+      if (toggleAllBtn) {
+        toggleAllBtn.textContent = allCollapsed ? '모두 펼치기' : '모두 접기';
+      }
+
+      container.innerHTML = vGroups.map(function (g) {
+        var isCollapsed = !activeSingleVendor && !!historyViewState.collapsedGroups[g.key];
+        var sortedMonths = Object.keys(g.months).sort(function (a, b) { return b.localeCompare(a); });
+        var monthBadgesHtml = sortedMonths.slice(0, 6).map(function (ym) {
+          var m = g.months[ym];
+          return '<span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-semibold whitespace-nowrap">' +
+            escapeHtml(ym === '기타' ? '날짜미상' : ym.replace('-', '.')) + ': ' + m.count + '건 (' + formatShortWon(m.sum) + ')' +
+          '</span>';
+        }).join('');
+
+        return (
+          '<div class="vendor-group-card bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden ' + (isCollapsed ? 'vendor-group-collapsed' : '') + '">' +
+            '<div data-group-key="' + escapeHtml(g.key) + '" class="btn-toggle-group cursor-pointer select-none px-4 py-3 bg-slate-900 text-white hover:bg-slate-800 transition flex flex-wrap items-center justify-between gap-2">' +
+              '<div class="flex items-center gap-2 min-w-0 flex-1">' +
+                '<span class="vendor-group-chevron text-xs text-slate-400 shrink-0">▼</span>' +
+                '<span class="text-sm sm:text-base font-extrabold tracking-tight truncate">🏢 ' + escapeHtml(g.vendor) + '</span>' +
+                '<span class="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/25 text-blue-200 border border-blue-400/30 font-bold shrink-0">' + g.records.length + '건</span>' +
+                (g.latestDate ? '<span class="hidden sm:inline text-[11px] text-slate-400 font-mono shrink-0">최근 ' + escapeHtml(g.latestDate) + '</span>' : '') +
+              '</div>' +
+              '<div class="flex items-center gap-2 shrink-0">' +
+                '<span class="text-sm sm:text-base font-extrabold text-emerald-400 font-mono">' + formatNumber(g.sum) + '원</span>' +
+                (!activeSingleVendor
+                  ? '<button type="button" data-focus-vendor="' + escapeHtml(g.vendor) + '" class="btn-group-focus-vendor text-[11px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold transition" title="이 업체만 집중해서 보기">이 업체만</button>'
+                  : '') +
+                '<button type="button" data-csv-vendor="' + escapeHtml(g.vendor) + '" class="btn-group-csv-vendor text-[11px] px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/30 font-bold transition" title="이 업체 조회내역 엑셀 다운로드">엑셀</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="group-body ' + (isCollapsed ? 'hidden' : '') + ' p-3 bg-slate-50/70 space-y-2.5">' +
+              (sortedMonths.length > 1
+                ? '<div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 border-b border-slate-200/80">' +
+                    '<span class="text-[11px] font-bold text-slate-400 shrink-0">월별 요약:</span>' +
+                    monthBadgesHtml +
+                  '</div>'
+                : '') +
+              g.records.map(createRecordCardHtml).join('') +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+
+      container.querySelectorAll('.btn-toggle-group').forEach(function (hdr) {
+        hdr.addEventListener('click', function (e) {
+          if (e.target.closest('button')) return;
+          var key = hdr.getAttribute('data-group-key');
+          if (!key) return;
+          if (historyViewState.collapsedGroups[key]) {
+            delete historyViewState.collapsedGroups[key];
+          } else {
+            historyViewState.collapsedGroups[key] = true;
+          }
+          renderHistoryList();
+        });
+      });
+
+      container.querySelectorAll('.btn-group-focus-vendor').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var vName = btn.getAttribute('data-focus-vendor');
+          if (vName && vendorSelect) {
+            vendorSelect.value = vName;
+            delete historyViewState.collapsedGroups['v:' + vName];
+            renderHistoryList();
+          }
+        });
+      });
+
+      container.querySelectorAll('.btn-group-csv-vendor').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var vName = btn.getAttribute('data-csv-vendor');
+          var targetRecs = filtered.filter(function (r) { return (r.vendor || '기타') === vName; });
+          exportRecordsToCsv(targetRecs, vName);
+        });
+      });
+
+      bindCardActionEvents(container);
+      return;
+    }
+
+    if (mode === 'list') {
+      // 그룹 없는 단순 목록 (최신순 또는 금액 높은순)
+      var flatList = filtered.slice();
+      if (sortBy === 'amount_desc') {
+        flatList.sort(function (a, b) {
+          return (Number(b.amount) || 0) - (Number(a.amount) || 0);
+        });
+      } else if (sortBy === 'name_asc') {
+        flatList.sort(function (a, b) {
+          return (a.vendor || '').localeCompare(b.vendor || '', 'ko');
+        });
+      }
+      container.innerHTML = '<div class="space-y-2.5">' + flatList.map(createRecordCardHtml).join('') + '</div>';
+      bindCardActionEvents(container);
+      return;
+    }
+
+    // 월별(YYYY-MM) 그룹핑 보기
     var groups = [];
     var groupMap = {};
 
     filtered.forEach(function (r) {
       var ym = (r && r.date && r.date.length >= 7) ? r.date.slice(0, 7) : '기타';
       if (!groupMap[ym]) {
-        groupMap[ym] = { ym: ym, records: [], sum: 0 };
+        groupMap[ym] = { key: 'm:' + ym, ym: ym, records: [], sum: 0 };
         groups.push(groupMap[ym]);
       }
       groupMap[ym].records.push(r);
       groupMap[ym].sum += Number(r.amount) || 0;
     });
 
+    var allMonthsCollapsed = groups.length > 0 && groups.every(function (g) {
+      return !!historyViewState.collapsedGroups[g.key];
+    });
+    if (toggleAllBtn) {
+      toggleAllBtn.textContent = allMonthsCollapsed ? '모두 펼치기' : '모두 접기';
+    }
+
     container.innerHTML = groups.map(function (g) {
+      var isCollapsed = !!historyViewState.collapsedGroups[g.key];
       return (
-        '<div class="space-y-2.5 pt-2 first:pt-0">' +
-          '<div class="flex items-center justify-between bg-slate-800 text-white px-4 py-2.5 rounded-xl shadow-xs">' +
+        '<div class="vendor-group-card bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden ' + (isCollapsed ? 'vendor-group-collapsed' : '') + '">' +
+          '<div data-group-key="' + escapeHtml(g.key) + '" class="btn-toggle-group cursor-pointer select-none flex items-center justify-between bg-slate-800 hover:bg-slate-700 text-white px-4 py-2.5 transition">' +
             '<div class="flex items-center gap-2">' +
+              '<span class="vendor-group-chevron text-xs text-slate-400">▼</span>' +
               '<span class="text-sm">🗓️</span>' +
               '<span class="text-sm sm:text-base font-extrabold tracking-tight">' + escapeHtml(formatMonthLabel(g.ym)) + ' 구매내역</span>' +
               '<span class="text-xs px-2 py-0.5 rounded-full bg-white/15 text-slate-200 font-bold">' + g.records.length + '건</span>' +
@@ -1956,12 +2520,25 @@
               '월 합계: <strong class="text-emerald-400 font-extrabold font-mono text-sm sm:text-base">' + formatNumber(g.sum) + '원</strong>' +
             '</div>' +
           '</div>' +
-          '<div class="space-y-2.5 pl-0 sm:pl-1">' +
+          '<div class="group-body ' + (isCollapsed ? 'hidden' : '') + ' p-3 bg-slate-50/70 space-y-2.5">' +
             g.records.map(createRecordCardHtml).join('') +
           '</div>' +
         '</div>'
       );
     }).join('');
+
+    container.querySelectorAll('.btn-toggle-group').forEach(function (hdr) {
+      hdr.addEventListener('click', function () {
+        var key = hdr.getAttribute('data-group-key');
+        if (!key) return;
+        if (historyViewState.collapsedGroups[key]) {
+          delete historyViewState.collapsedGroups[key];
+        } else {
+          historyViewState.collapsedGroups[key] = true;
+        }
+        renderHistoryList();
+      });
+    });
 
     bindCardActionEvents(container);
   }
@@ -2016,6 +2593,10 @@
     syncSharedConfigToCloud();
 
     selectedStatVendor = newVendorName;
+    var filterVendorEl = document.getElementById('filter-vendor');
+    if (filterVendorEl && filterVendorEl.value === oldVendorName) {
+      filterVendorEl.value = newVendorName;
+    }
     renderAllViews();
     showToast('✅ [' + oldVendorName + '] → [' + newVendorName + '] (' + updatedCount + '건) 통합 완료!');
   }
@@ -2352,17 +2933,24 @@
       pcRatioEl.textContent = '전체의 ' + pRatio + '%';
     }
 
-    // 거래처별 리스트 (클릭 시 개별 세부사항 표시)
+    // 거래처별 리스트 (클릭 시 개별 세부사항 표시 + 검색 필터)
+    var vendorSearchEl = document.getElementById('vendor-tab-search');
+    var vendorSearchKw = (vendorSearchEl && vendorSearchEl.value.trim()) ? vendorSearchEl.value.trim().toLowerCase() : '';
+
     var vendorEntries = Object.keys(vendorMap).map(function (k) {
       return { name: k, count: vendorMap[k].count, amount: vendorMap[k].amount };
     }).sort(function (a, b) { return b.amount - a.amount; });
 
+    var visibleVendorEntries = vendorSearchKw
+      ? vendorEntries.filter(function (v) { return v.name.toLowerCase().indexOf(vendorSearchKw) !== -1; })
+      : vendorEntries;
+
     var vendorListEl = document.getElementById('stat-vendor-list');
     if (vendorListEl) {
-      if (vendorEntries.length === 0) {
-        vendorListEl.innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">데이터가 없습니다.</div>';
+      if (visibleVendorEntries.length === 0) {
+        vendorListEl.innerHTML = '<div class="col-span-full text-xs text-slate-400 py-6 text-center">일치하는 거래처가 없습니다.</div>';
       } else {
-        vendorListEl.innerHTML = vendorEntries.map(function (v) {
+        vendorListEl.innerHTML = visibleVendorEntries.map(function (v) {
           var pct = totalAmount > 0 ? Math.max(4, Math.round((v.amount / totalAmount) * 100)) : 0;
           var isSelected = selectedStatVendor === v.name;
           return (
@@ -2545,15 +3133,14 @@
   }
 
   // ==================== 엑셀(CSV) 내보내기 및 JSON 백업/복원 ====================
-  function exportToCsv() {
-    var filtered = getFilteredRecords();
-    if (filtered.length === 0) {
+  function exportRecordsToCsv(recordsList, suffixLabel) {
+    if (!Array.isArray(recordsList) || recordsList.length === 0) {
       showToast('내보낼 구매내역이 없습니다.', 'error');
       return;
     }
 
     var headers = ['구매일자', '카테고리', '구매처(거래처)', '구매내용(품목요약)', '세부품목내역', '구매금액(원)', '결제구분', '메모'];
-    var rows = filtered.map(function (r) {
+    var rows = recordsList.map(function (r) {
       var detailStr = Array.isArray(r.lineItems)
         ? r.lineItems.map(function (li) {
             return (li.name || '') + '(' + (li.qty || 1) + '개/' + (li.amount || 0) + '원)';
@@ -2577,13 +3164,20 @@
     var blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
+    var safeSuffix = suffixLabel ? ('_' + String(suffixLabel).replace(/[\\/:*?"<>|]/g, '_')) : '';
     a.href = url;
-    a.download = '부품구매이력_' + getTodayStr() + '.csv';
+    a.download = '부품구매이력' + safeSuffix + '_' + getTodayStr() + '.csv';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    showToast('📊 엑셀(CSV) 파일이 다운로드되었습니다.');
+    showToast('📊 ' + (suffixLabel ? '[' + suffixLabel + '] ' : '') + '엑셀(CSV) 파일이 다운로드되었습니다.');
+  }
+
+  function exportToCsv() {
+    var vendorEl = document.getElementById('filter-vendor');
+    var selectedVendor = (vendorEl && vendorEl.value && vendorEl.value !== 'ALL') ? vendorEl.value : '';
+    exportRecordsToCsv(getFilteredRecords(), selectedVendor);
   }
 
   function exportToJson() {
@@ -2903,15 +3497,26 @@
     buttons.forEach(function (btn) {
       var target = btn.getAttribute('data-tab');
       if (target === tabName) {
-        btn.className = 'tab-nav-btn flex-1 py-3 px-3 text-xs sm:text-sm font-bold border-b-2 border-blue-500 text-blue-400 bg-slate-800/50 flex items-center justify-center gap-1.5 shrink-0 transition';
+        btn.className = 'tab-nav-btn py-2.5 sm:py-3 px-1 sm:px-3 text-[11px] sm:text-sm font-bold border-b-2 border-blue-500 text-blue-400 bg-slate-800/60 flex items-center justify-center gap-1 sm:gap-1.5 transition';
       } else {
-        btn.className = 'tab-nav-btn flex-1 py-3 px-3 text-xs sm:text-sm font-semibold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1.5 shrink-0 transition';
+        btn.className = 'tab-nav-btn py-2.5 sm:py-3 px-1 sm:px-3 text-[11px] sm:text-sm font-semibold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center justify-center gap-1 sm:gap-1.5 transition';
+      }
+    });
+
+    var mobileButtons = document.querySelectorAll('.tab-nav-btn-mobile');
+    mobileButtons.forEach(function (btn) {
+      var target = btn.getAttribute('data-tab');
+      if (target === tabName) {
+        btn.className = 'tab-nav-btn-mobile py-2 flex flex-col items-center justify-center gap-0.5 text-blue-600 font-extrabold transition';
+      } else {
+        btn.className = 'tab-nav-btn-mobile py-2 flex flex-col items-center justify-center gap-0.5 text-slate-500 font-semibold transition';
       }
     });
 
     var panels = {
       register: document.getElementById('tab-register'),
       history: document.getElementById('tab-history'),
+      vendors: document.getElementById('tab-vendors'),
       stats: document.getElementById('tab-stats')
     };
 
@@ -2925,7 +3530,7 @@
     });
 
     if (tabName === 'history') renderHistoryList();
-    if (tabName === 'stats') renderStatsView();
+    if (tabName === 'vendors' || tabName === 'stats') renderStatsView();
   }
 
   function openSettingsModal() {
@@ -2948,9 +3553,10 @@
   document.addEventListener('DOMContentLoaded', function () {
     // 1. 탭 네비게이션 및 모달 닫기 등 기본 UI 이벤트 최우선 등록
     try {
-      document.querySelectorAll('.tab-nav-btn').forEach(function (btn) {
+      document.querySelectorAll('.tab-nav-btn, .tab-nav-btn-mobile').forEach(function (btn) {
         btn.addEventListener('click', function () {
           switchTab(btn.getAttribute('data-tab'));
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         });
       });
 
@@ -2958,6 +3564,7 @@
       if (btnGoAllHistory) {
         btnGoAllHistory.addEventListener('click', function () {
           switchTab('history');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         });
       }
 
@@ -2986,6 +3593,20 @@
             renameOrMergeVendor(selectedStatVendor);
           }
         });
+      }
+
+      var btnJumpVendorToHistory = document.getElementById('btn-jump-vendor-to-history');
+      if (btnJumpVendorToHistory) {
+        btnJumpVendorToHistory.addEventListener('click', function () {
+          if (selectedStatVendor) {
+            jumpToHistoryByVendor(selectedStatVendor);
+          }
+        });
+      }
+
+      var vendorTabSearch = document.getElementById('vendor-tab-search');
+      if (vendorTabSearch) {
+        vendorTabSearch.addEventListener('input', renderStatsView);
       }
 
       var btnReextractVendor = document.getElementById('btn-reextract-vendor-from-photos');
@@ -3034,9 +3655,11 @@
       };
 
       var btnOpenCatModal = document.getElementById('btn-open-category-modal');
+      var btnStatsOpenCatModal = document.getElementById('btn-stats-open-category-modal');
       var btnCloseCatModal = document.getElementById('btn-close-category-modal');
       var btnDoneCatModal = document.getElementById('btn-done-category-modal');
       if (btnOpenCatModal) btnOpenCatModal.addEventListener('click', openCategoryModal);
+      if (btnStatsOpenCatModal) btnStatsOpenCatModal.addEventListener('click', openCategoryModal);
       if (btnCloseCatModal) btnCloseCatModal.addEventListener('click', closeCategoryModal);
       if (btnDoneCatModal) btnDoneCatModal.addEventListener('click', closeCategoryModal);
 
@@ -3293,20 +3916,109 @@
         btnResetForm.addEventListener('click', resetPurchaseForm);
       }
 
-      // 검색 필터 및 기간 지정 이벤트
+      // 검색 필터, 업체별 보기, 정렬, 기간 지정 이벤트
       var filterKw = document.getElementById('filter-keyword');
+      var btnClearKw = document.getElementById('btn-clear-keyword');
+      var filterVendor = document.getElementById('filter-vendor');
+      var filterQuickPeriod = document.getElementById('filter-quick-period');
       var filterCat = document.getElementById('filter-category');
       var filterMonth = document.getElementById('filter-month');
       var filterStartDate = document.getElementById('filter-start-date');
       var filterEndDate = document.getElementById('filter-end-date');
+      var historySortBy = document.getElementById('history-sort-by');
+      var btnToggleAllGroups = document.getElementById('btn-toggle-all-groups');
+      var btnToggleAdvFilter = document.getElementById('btn-toggle-advanced-filter');
+      var advFilterPanel = document.getElementById('advanced-filter-panel');
+
+      // 보기 방식 전환 (업체별 / 월별 / 최신순)
+      document.querySelectorAll('.btn-history-view-mode').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var mode = btn.getAttribute('data-view-mode');
+          if (mode === 'vendor' || mode === 'month' || mode === 'list') {
+            historyViewState.mode = mode;
+            try { localStorage.setItem(STORAGE_KEYS.HISTORY_VIEW_MODE, mode); } catch (e) {}
+            renderHistoryList();
+          }
+        });
+      });
+
+      // 정렬 변경
+      if (historySortBy) {
+        historySortBy.addEventListener('change', function () {
+          historyViewState.sortBy = historySortBy.value || 'amount_desc';
+          renderHistoryList();
+        });
+      }
+
+      // 모든 그룹 접기/펼치기
+      if (btnToggleAllGroups) {
+        btnToggleAllGroups.addEventListener('click', function () {
+          var filtered = getFilteredRecords();
+          var keys = [];
+          var seen = {};
+          filtered.forEach(function (r) {
+            if (!r) return;
+            var k = historyViewState.mode === 'vendor'
+              ? ('v:' + (r.vendor || '기타'))
+              : ('m:' + ((r.date && r.date.length >= 7) ? r.date.slice(0, 7) : '기타'));
+            if (!seen[k]) {
+              seen[k] = true;
+              keys.push(k);
+            }
+          });
+          var allCollapsed = keys.length > 0 && keys.every(function (k) {
+            return !!historyViewState.collapsedGroups[k];
+          });
+          if (allCollapsed) {
+            keys.forEach(function (k) { delete historyViewState.collapsedGroups[k]; });
+          } else {
+            keys.forEach(function (k) { historyViewState.collapsedGroups[k] = true; });
+          }
+          renderHistoryList();
+        });
+      }
+
+      // 상세필터 접기/펼치기
+      if (btnToggleAdvFilter && advFilterPanel) {
+        btnToggleAdvFilter.addEventListener('click', function () {
+          advFilterPanel.classList.toggle('hidden');
+        });
+      }
 
       if (filterKw) filterKw.addEventListener('input', renderHistoryList);
+      if (btnClearKw && filterKw) {
+        btnClearKw.addEventListener('click', function () {
+          filterKw.value = '';
+          renderHistoryList();
+          filterKw.focus();
+        });
+      }
+      if (filterVendor) {
+        filterVendor.addEventListener('change', function () {
+          if (filterVendor.value && filterVendor.value !== 'ALL') {
+            delete historyViewState.collapsedGroups['v:' + filterVendor.value];
+          }
+          renderHistoryList();
+        });
+      }
+      if (filterQuickPeriod) {
+        filterQuickPeriod.addEventListener('change', function () {
+          var val = filterQuickPeriod.value;
+          if (val === 'custom') {
+            if (advFilterPanel) advFilterPanel.classList.remove('hidden');
+            if (filterStartDate) filterStartDate.focus();
+            return;
+          }
+          applyQuickDateRange(val);
+        });
+      }
       if (filterCat) filterCat.addEventListener('change', renderHistoryList);
       if (filterMonth) {
         filterMonth.addEventListener('change', function () {
           if (filterMonth.value) {
             if (filterStartDate) filterStartDate.value = '';
             if (filterEndDate) filterEndDate.value = '';
+            if (filterQuickPeriod) filterQuickPeriod.value = 'ALL';
             clearQuickDateRangeHighlight();
           }
           renderHistoryList();
@@ -3315,6 +4027,7 @@
       if (filterStartDate) {
         filterStartDate.addEventListener('change', function () {
           if (filterStartDate.value && filterMonth) filterMonth.value = '';
+          if (filterQuickPeriod) filterQuickPeriod.value = (filterStartDate.value || (filterEndDate && filterEndDate.value)) ? 'custom' : 'ALL';
           clearQuickDateRangeHighlight();
           renderHistoryList();
         });
@@ -3322,8 +4035,26 @@
       if (filterEndDate) {
         filterEndDate.addEventListener('change', function () {
           if (filterEndDate.value && filterMonth) filterMonth.value = '';
+          if (filterQuickPeriod) filterQuickPeriod.value = (filterEndDate.value || (filterStartDate && filterStartDate.value)) ? 'custom' : 'ALL';
           clearQuickDateRangeHighlight();
           renderHistoryList();
+        });
+      }
+
+      // 선택된 단일 업체 집중 배너 버튼
+      var btnFocusVendorClear = document.getElementById('btn-focus-vendor-clear');
+      if (btnFocusVendorClear) {
+        btnFocusVendorClear.addEventListener('click', function () {
+          if (filterVendor) filterVendor.value = 'ALL';
+          renderHistoryList();
+        });
+      }
+      var btnFocusVendorRename = document.getElementById('btn-focus-vendor-rename');
+      if (btnFocusVendorRename) {
+        btnFocusVendorRename.addEventListener('click', function () {
+          if (filterVendor && filterVendor.value && filterVendor.value !== 'ALL') {
+            renameOrMergeVendor(filterVendor.value);
+          }
         });
       }
 
@@ -3338,6 +4069,8 @@
       if (btnClearFilters) {
         btnClearFilters.addEventListener('click', function () {
           if (filterKw) filterKw.value = '';
+          if (filterVendor) filterVendor.value = 'ALL';
+          if (filterQuickPeriod) filterQuickPeriod.value = 'ALL';
           if (filterCat) filterCat.value = 'ALL';
           if (filterMonth) filterMonth.value = '';
           if (filterStartDate) filterStartDate.value = '';
@@ -3350,6 +4083,13 @@
       // 엑셀 다운로드 & 백업/복원
       var btnExportCsv = document.getElementById('btn-export-csv');
       if (btnExportCsv) btnExportCsv.addEventListener('click', exportToCsv);
+
+      var btnStatsExportCsv = document.getElementById('btn-stats-export-csv');
+      if (btnStatsExportCsv) {
+        btnStatsExportCsv.addEventListener('click', function () {
+          exportRecordsToCsv(getSortedRecords(), '전체');
+        });
+      }
 
       var btnExportJson = document.getElementById('btn-export-json');
       if (btnExportJson) btnExportJson.addEventListener('click', exportToJson);
@@ -3477,10 +4217,11 @@
       console.error('Form Binding Error:', formErr);
     }
 
-    // 3. 데이터 로드 및 클라우드 초기화
+    // 3. 데이터 로드, IndexedDB 복원 및 클라우드 초기화
     try {
       loadLocalData();
       renderAllViews();
+      hydrateRecordsFromIndexedDB();
       initCloudSync();
     } catch (dataErr) {
       console.error('Data Init Error:', dataErr);
@@ -3489,6 +4230,7 @@
 
   window.PurchaseManagerApp = {
     switchTab: switchTab,
-    seedSampleData: seedSampleData
+    seedSampleData: seedSampleData,
+    jumpToHistoryByVendor: jumpToHistoryByVendor
   };
 })();

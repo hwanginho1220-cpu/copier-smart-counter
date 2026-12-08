@@ -21,3 +21,16 @@
 .animate-fade-in {
   animation: fadeInSlideUp 0.2s ease-out forwards;
 }
+
+/* 모바일 하단 탭 바 안전 영역 */
+.safe-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 업체 그룹 아코디언 화살표 회전 */
+.vendor-group-chevron {
+  transition: transform 0.2s ease;
+}
+.vendor-group-collapsed .vendor-group-chevron {
+  transform: rotate(-90deg);
+}
