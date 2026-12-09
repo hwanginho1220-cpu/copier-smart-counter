@@ -229,16 +229,33 @@
 
       <!-- 2. 구매 정보 입력 폼 -->
       <form id="purchase-form" class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <h2 id="form-mode-title" class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-1.5">
             <span>✍️</span> 2단계: 구매 내역 확인 및 입력
           </h2>
-          <button id="btn-reset-form" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 transition font-medium">
-            초기화
-          </button>
+          <div class="flex items-center gap-1.5">
+            <!-- 일반 구매 / 반품·취소(-) 원터치 전환 -->
+            <div class="inline-flex rounded-lg bg-slate-100 p-0.5 gap-0.5" role="group" aria-label="거래 유형">
+              <button id="btn-type-purchase" type="button" class="px-2.5 py-1 rounded-md text-xs font-extrabold bg-blue-600 text-white shadow-2xs transition">
+                + 일반 구매
+              </button>
+              <button id="btn-type-return" type="button" class="px-2.5 py-1 rounded-md text-xs font-bold text-slate-600 hover:text-rose-700 transition">
+                - 반품/취소
+              </button>
+            </div>
+            <button id="btn-reset-form" type="button" class="text-xs text-slate-500 hover:text-slate-800 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 transition font-medium">
+              초기화
+            </button>
+          </div>
         </div>
 
         <input type="hidden" id="edit-record-id" value="">
+        <input type="hidden" id="input-record-type" value="purchase">
+
+        <!-- 반품/취소 모드 안내 배너 -->
+        <div id="return-mode-banner" class="hidden bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 text-xs text-rose-800 flex items-center justify-between gap-2">
+          <div class="font-bold">↩️ <strong>반품/취소(-) 모드</strong>입니다. 수량과 금액을 마이너스(-)로 입력하면 합계에서 자동 차감됩니다.</div>
+        </div>
 
         <!-- 첫째 줄: 구매일자 & 카테고리 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -304,8 +321,8 @@
 
           <!-- 거래명세서 세부 품목 행 컨테이너 -->
           <div id="line-items-wrapper" class="hidden space-y-2 pt-2 border-t border-slate-200">
-            <div class="flex items-center justify-between text-[11px] font-bold text-slate-500 px-1">
-              <span>세부 품목 내역 (품목명 / 수량 / 단가 / 금액)</span>
+            <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] font-bold text-slate-500 px-1">
+              <span>세부 품목 내역 (품목명 / 수량 <span class="text-rose-600">±마이너스 가능</span> / 단가 / 금액)</span>
               <span id="line-items-auto-sum" class="text-blue-600">품목 합계 자동계산</span>
             </div>
             <div id="line-items-list" class="space-y-2">
@@ -316,9 +333,14 @@
         <!-- 넷째 줄: 구매금액 & 결제수단 & 비고 -->
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <div>
-            <label for="input-amount" class="block text-xs font-bold text-slate-700 mb-1">💰 총 구매금액 (원) <span class="text-red-500">*</span></label>
+            <div class="flex items-center justify-between mb-1">
+              <label for="input-amount" class="block text-xs font-bold text-slate-700">💰 총 구매금액 (원) <span class="text-red-500">*</span></label>
+              <button id="btn-toggle-amount-sign" type="button" class="text-[11px] px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold transition" title="금액의 플러스/마이너스(-) 부호를 전환합니다">
+                ± 부호 전환
+              </button>
+            </div>
             <div class="relative">
-              <input id="input-amount" type="text" inputmode="numeric" required placeholder="0" class="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-300 text-base font-extrabold text-blue-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none">
+              <input id="input-amount" type="text" inputmode="text" required placeholder="0 (취소 시 -금액)" class="w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-300 text-base font-extrabold text-blue-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none">
               <span class="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">원</span>
             </div>
           </div>
@@ -339,8 +361,12 @@
           </div>
         </div>
 
-        <!-- 저장 제출 버튼 -->
+        <!-- 저장 제출 & 취소 버튼 -->
         <div class="pt-2 flex flex-col sm:flex-row gap-2.5">
+          <button id="btn-cancel-edit" type="button" class="hidden sm:w-36 py-3.5 px-4 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-extrabold text-sm flex items-center justify-center gap-1.5 transition">
+            <span>✕</span>
+            <span>작업 취소</span>
+          </button>
           <button id="btn-submit-purchase" type="submit" class="flex-1 py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2 transition">
             <span>💾</span>
             <span id="btn-submit-text">구매이력 저장하기</span>
@@ -882,6 +908,51 @@
       <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
         <button id="btn-done-category-modal" type="button" class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs sm:text-sm font-bold transition">
           완료
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== [모달 4: 구매내역 취소 / 반품 처리] ==================== -->
+  <div id="modal-cancel-record" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-5 py-4 bg-rose-900 text-white flex items-center justify-between">
+        <h3 class="text-base font-extrabold flex items-center gap-2">
+          <span>↩️</span> 구매 취소 · 반품 처리
+        </h3>
+        <button id="btn-close-cancel-modal" type="button" class="text-rose-200 hover:text-white text-lg font-bold">✕</button>
+      </div>
+
+      <div class="p-5 space-y-4 text-xs sm:text-sm">
+        <div id="cancel-modal-target-summary" class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+          <div class="font-extrabold text-slate-900">대상 구매내역</div>
+          <div class="text-xs text-slate-500">날짜 · 업체명 · 금액</div>
+        </div>
+
+        <div class="space-y-2.5">
+          <button id="btn-confirm-mark-cancelled" type="button" class="w-full text-left p-3.5 rounded-xl border-2 border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 transition space-y-1">
+            <div class="font-extrabold text-rose-900 flex items-center gap-1.5">
+              <span>🚫</span> <span>이 내역을 [구매취소] 처리하기</span>
+            </div>
+            <p class="text-xs text-rose-700">
+              원본 이력에 취소 표시를 남기고 월별·업체별 합계 금액에서 즉시 제외합니다. (나중에 언제든 취소 복구 가능)
+            </p>
+          </button>
+
+          <button id="btn-confirm-create-return" type="button" class="w-full text-left p-3.5 rounded-xl border-2 border-amber-200 bg-amber-50/70 hover:bg-amber-100/80 transition space-y-1">
+            <div class="font-extrabold text-amber-950 flex items-center gap-1.5">
+              <span>➖</span> <span>마이너스(-) 반품/부분취소 전표 등록하기</span>
+            </div>
+            <p class="text-xs text-amber-800">
+              원본 구매내역은 그대로 유지하고, 수량과 금액이 마이너스(-)로 입력된 반품/취소 등록 화면을 엽니다. (부분 반품 수량 수정 가능)
+            </p>
+          </button>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+        <button id="btn-dismiss-cancel-modal" type="button" class="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-bold transition">
+          닫기
         </button>
       </div>
     </div>

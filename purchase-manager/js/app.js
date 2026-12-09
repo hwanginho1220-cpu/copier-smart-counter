@@ -164,8 +164,36 @@
   }
 
   function parseAmount(val) {
-    var cleaned = String(val || '').replace(/[^0-9]/g, '');
-    return cleaned ? parseInt(cleaned, 10) : 0;
+    var str = String(val || '').trim();
+    var isNeg = str.indexOf('-') !== -1;
+    var digits = str.replace(/[^0-9]/g, '');
+    if (!digits) return 0;
+    var n = parseInt(digits, 10);
+    return isNeg ? -n : n;
+  }
+
+  function parseSignedQty(val, fallback) {
+    if (val === undefined || val === null || val === '') return fallback !== undefined ? fallback : 1;
+    var n = Number(val);
+    return isNaN(n) ? (fallback !== undefined ? fallback : 1) : n;
+  }
+
+  function isRecordCancelled(r) {
+    return Boolean(r && r.status === 'cancelled');
+  }
+
+  function isRecordReturn(r) {
+    if (!r || isRecordCancelled(r)) return false;
+    if (r.recordType === 'return' || (Number(r.amount) || 0) < 0) return true;
+    if (Array.isArray(r.lineItems) && r.lineItems.some(function (li) { return Number(li && li.qty) < 0 || Number(li && li.amount) < 0; })) {
+      return true;
+    }
+    return false;
+  }
+
+  function getEffectiveAmount(r) {
+    if (!r || isRecordCancelled(r)) return 0;
+    return Number(r.amount) || 0;
   }
 
   function escapeHtml(str) {
@@ -431,7 +459,7 @@
       var vKey = getVendorCanonicalKey(r.vendor || '');
 
       if (amt > 0 && dateStr && vKey) {
-        var dupSig = dateStr + '|' + vKey + '|' + amt;
+        var dupSig = dateStr + '|' + vKey + '|' + amt + '|' + (r.status || 'active');
         if (seenInvoiceMap[dupSig]) {
           var kept = seenInvoiceMap[dupSig];
           // 만약 기존 레코드에는 사진이나 세부품목이 없고 중복 레코드에 있으면 보강
@@ -749,7 +777,7 @@
       '한국 거래명세서/영수증/부품사진입니다. 순수 JSON만 출력하세요.',
       '중요 규칙: "' + myComp + '"은 우리 회사(공급받는자/구매자)입니다. 절대로 "' + myComp + '"을 vendor에 넣지 마세요!',
       'vendor에는 반드시 물건을 판매하고 명세서를 발행한 [공급자] 칸의 상호명만 적으세요.',
-      '{"date":"YYYY-MM-DD","vendor":"공급자(판매처) 상호명","category":"' + catListStr + ' 중 가장 알맞은 1개","summary":"대표품목 요약","totalAmount":숫자총액,"paymentMethod":"세금계산서(월결제)|법인/사업자카드|계좌이체/현금|온라인결제","rotationNeeded":0또는90또는180또는270(글씨가똑바로보이려면시계방향으로몇도회전해야하는지),"items":[{"name":"품목명","qty":수량,"unitPrice":단가,"amount":금액}]}'
+      '{"date":"YYYY-MM-DD","vendor":"공급자(판매처) 상호명","category":"' + catListStr + ' 중 가장 알맞은 1개","summary":"대표품목 요약","totalAmount":숫자총액(반품/취소명세서면음수),"paymentMethod":"세금계산서(월결제)|법인/사업자카드|계좌이체/현금|온라인결제","rotationNeeded":0또는90또는180또는270(글씨가똑바로보이려면시계방향으로몇도회전해야하는지),"items":[{"name":"품목명","qty":수량(반품/취소면음수),"unitPrice":단가,"amount":금액(반품/취소면음수)}]}'
     ].join('\n');
 
     var requestBody = {
@@ -846,9 +874,9 @@
 
     if (Array.isArray(parsed.items) && parsed.items.length > 0) {
       state.currentLineItems = parsed.items.map(function (item) {
-        var qty = Number(item.qty) || 1;
-        var unitPrice = Number(item.unitPrice) || 0;
-        var amount = Number(item.amount) || (qty * unitPrice);
+        var qty = parseSignedQty(item.qty, 1);
+        var unitPrice = parseAmount(item.unitPrice);
+        var amount = (item.amount !== undefined && item.amount !== null && item.amount !== '') ? parseAmount(item.amount) : (qty * unitPrice);
         return {
           name: item.name || '',
           qty: qty,
@@ -858,6 +886,11 @@
       });
       renderLineItems();
     }
+    var parsedAmt = parseAmount(parsed.totalAmount);
+    if (parsedAmt < 0 || state.currentLineItems.some(function (it) { return Number(it.qty) < 0 || Number(it.amount) < 0; })) {
+      setFormRecordType('return', false);
+    }
+    updateAmountInputStyle();
 
     // AI가 이미지 상하좌우 뒤집힘(90, 180, 270도)을 감지한 경우 자동으로 정방향 회전
     var rot = Number(parsed.rotationNeeded) || 0;
@@ -1181,13 +1214,13 @@
               }
               var summaryVal = (inv.summary && String(inv.summary).trim()) ? String(inv.summary).trim() : item.label;
               var lineItems = Array.isArray(inv.items) ? inv.items.map(function (li) {
-                var q = Number(li.qty) || 1;
+                var q = parseSignedQty(li.qty, 1);
                 var up = parseAmount(li.unitPrice);
-                var amt = parseAmount(li.amount) || (q * up);
+                var amt = (li.amount !== undefined && li.amount !== null && li.amount !== '') ? parseAmount(li.amount) : (q * up);
                 return { name: li.name || '', qty: q, unitPrice: up, amount: amt };
               }) : [];
               var totalAmt = parseAmount(inv.totalAmount);
-              if (!totalAmt && lineItems.length > 0) {
+              if (totalAmt === 0 && lineItems.length > 0) {
                 totalAmt = lineItems.reduce(function (a, c) { return a + (Number(c.amount) || 0); }, 0);
               }
 
@@ -1323,20 +1356,24 @@
     listEl.innerHTML = '';
 
     state.currentLineItems.forEach(function (item, idx) {
+      var qtyVal = parseSignedQty(item.qty, 1);
+      var amtVal = Number(item.amount) || 0;
+      var isNegQty = qtyVal < 0;
+      var isNegAmt = amtVal < 0;
       var row = document.createElement('div');
-      row.className = 'grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border border-slate-200';
+      row.className = 'grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border ' + (isNegQty || isNegAmt ? 'border-rose-200 bg-rose-50/30' : 'border-slate-200');
       row.innerHTML =
         '<div class="col-span-12 sm:col-span-5">' +
           '<input type="text" data-idx="' + idx + '" data-field="name" value="' + escapeHtml(item.name) + '" placeholder="품목명/규격 (예: IR2525 드럼)" class="line-item-input w-full px-2.5 py-1.5 rounded border border-slate-200 text-xs font-medium">' +
         '</div>' +
         '<div class="col-span-3 sm:col-span-2">' +
-          '<input type="number" data-idx="' + idx + '" data-field="qty" value="' + Number(item.qty || 1) + '" min="1" placeholder="수량" class="line-item-input w-full px-2 py-1.5 rounded border border-slate-200 text-xs text-right">' +
+          '<input type="number" step="1" data-idx="' + idx + '" data-field="qty" value="' + qtyVal + '" placeholder="수량(±)" class="line-item-input w-full px-2 py-1.5 rounded border text-xs text-right ' + (isNegQty ? 'border-rose-300 text-rose-600 font-extrabold bg-rose-50/50' : 'border-slate-200') + '">' +
         '</div>' +
         '<div class="col-span-4 sm:col-span-2">' +
-          '<input type="text" inputmode="numeric" data-idx="' + idx + '" data-field="unitPrice" value="' + formatNumber(item.unitPrice || 0) + '" placeholder="단가" class="line-item-input w-full px-2 py-1.5 rounded border border-slate-200 text-xs text-right">' +
+          '<input type="text" inputmode="text" data-idx="' + idx + '" data-field="unitPrice" value="' + formatNumber(item.unitPrice || 0) + '" placeholder="단가" class="line-item-input w-full px-2 py-1.5 rounded border border-slate-200 text-xs text-right">' +
         '</div>' +
         '<div class="col-span-4 sm:col-span-2">' +
-          '<input type="text" inputmode="numeric" data-idx="' + idx + '" data-field="amount" value="' + formatNumber(item.amount || 0) + '" placeholder="합계" class="line-item-input w-full px-2 py-1.5 rounded border border-slate-200 text-xs font-bold text-blue-700 text-right bg-blue-50/40">' +
+          '<input type="text" inputmode="text" data-idx="' + idx + '" data-field="amount" value="' + formatNumber(amtVal) + '" placeholder="합계" class="line-item-input w-full px-2 py-1.5 rounded border text-xs font-bold text-right ' + (isNegAmt ? 'border-rose-300 text-rose-600 bg-rose-50/60' : 'border-slate-200 text-blue-700 bg-blue-50/40') + '">' +
         '</div>' +
         '<div class="col-span-1 text-right">' +
           '<button type="button" data-remove-idx="' + idx + '" class="btn-remove-line-item text-slate-400 hover:text-red-600 text-xs font-bold p-1" title="줄 삭제">✕</button>' +
@@ -1355,19 +1392,38 @@
         if (field === 'name') {
           state.currentLineItems[idx].name = e.target.value;
         } else if (field === 'qty') {
-          state.currentLineItems[idx].qty = Number(e.target.value) || 0;
+          var rawQty = String(e.target.value || '').trim();
+          if (rawQty === '' || rawQty === '-') {
+            state.currentLineItems[idx].qty = 0;
+          } else {
+            state.currentLineItems[idx].qty = parseSignedQty(rawQty, 0);
+          }
           state.currentLineItems[idx].amount = state.currentLineItems[idx].qty * state.currentLineItems[idx].unitPrice;
+          if (state.currentLineItems[idx].qty < 0) {
+            e.target.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs text-right border-rose-300 text-rose-600 font-extrabold bg-rose-50/50';
+          } else {
+            e.target.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs text-right border-slate-200';
+          }
           updateLineItemRowDisplay(idx);
         } else if (field === 'unitPrice') {
-          var up = parseAmount(e.target.value);
+          var rawUp = String(e.target.value || '').trim();
+          if (rawUp === '-') return;
+          var up = parseAmount(rawUp);
           state.currentLineItems[idx].unitPrice = up;
           state.currentLineItems[idx].amount = state.currentLineItems[idx].qty * up;
-          e.target.value = formatNumber(up);
+          e.target.value = rawUp ? formatNumber(up) : '';
           updateLineItemRowDisplay(idx);
         } else if (field === 'amount') {
-          var amt = parseAmount(e.target.value);
+          var rawAmt = String(e.target.value || '').trim();
+          if (rawAmt === '-') return;
+          var amt = parseAmount(rawAmt);
           state.currentLineItems[idx].amount = amt;
-          e.target.value = formatNumber(amt);
+          e.target.value = rawAmt ? formatNumber(amt) : '';
+          if (amt < 0) {
+            e.target.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs font-bold text-right border-rose-300 text-rose-600 bg-rose-50/60';
+          } else {
+            e.target.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs font-bold text-right border-slate-200 text-blue-700 bg-blue-50/40';
+          }
           recalculateTotalFromLineItems();
         }
         autoFillSummaryFromLineItems();
@@ -1390,9 +1446,15 @@
   function updateLineItemRowDisplay(idx) {
     var listEl = document.getElementById('line-items-list');
     if (!listEl || !state.currentLineItems[idx]) return;
+    var amtVal = Number(state.currentLineItems[idx].amount) || 0;
     var amtInput = listEl.querySelector('input[data-idx="' + idx + '"][data-field="amount"]');
     if (amtInput) {
-      amtInput.value = formatNumber(state.currentLineItems[idx].amount);
+      amtInput.value = formatNumber(amtVal);
+      if (amtVal < 0) {
+        amtInput.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs font-bold text-right border-rose-300 text-rose-600 bg-rose-50/60';
+      } else {
+        amtInput.className = 'line-item-input w-full px-2 py-1.5 rounded border text-xs font-bold text-right border-slate-200 text-blue-700 bg-blue-50/40';
+      }
     }
     recalculateTotalFromLineItems();
   }
@@ -1403,8 +1465,13 @@
       return acc + (Number(cur.amount) || 0);
     }, 0);
     var amountInput = document.getElementById('input-amount');
-    if (amountInput && sum > 0) {
+    if (amountInput) {
       amountInput.value = formatNumber(sum);
+      updateAmountInputStyle();
+    }
+    var hasNeg = sum < 0 || state.currentLineItems.some(function (it) { return Number(it.qty) < 0 || Number(it.amount) < 0; });
+    if (hasNeg) {
+      setFormRecordType('return', false);
     }
   }
 
@@ -1595,9 +1662,115 @@
     });
   }
 
+  // ==================== 일반 구매 / 반품·취소(-) 모드 제어 ====================
+  function updateAmountInputStyle() {
+    var amountEl = document.getElementById('input-amount');
+    if (!amountEl) return;
+    var val = parseAmount(amountEl.value);
+    var isNeg = val < 0 || String(amountEl.value || '').trim().indexOf('-') === 0;
+    if (isNeg) {
+      amountEl.className = 'w-full pl-3.5 pr-9 py-2.5 rounded-xl border-2 border-rose-300 bg-rose-50/40 text-base font-extrabold text-rose-600 focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none';
+    } else {
+      amountEl.className = 'w-full pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-300 text-base font-extrabold text-blue-700 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none';
+    }
+  }
+
+  function setFormRecordType(recordType, flipExistingValues) {
+    var isReturn = recordType === 'return';
+    var typeInput = document.getElementById('input-record-type');
+    var btnPurchase = document.getElementById('btn-type-purchase');
+    var btnReturn = document.getElementById('btn-type-return');
+    var returnBanner = document.getElementById('return-mode-banner');
+    var submitBtn = document.getElementById('btn-submit-purchase');
+    var submitText = document.getElementById('btn-submit-text');
+    var editIdEl = document.getElementById('edit-record-id');
+    var cancelEditBtn = document.getElementById('btn-cancel-edit');
+    var isEditMode = Boolean(editIdEl && editIdEl.value.trim());
+
+    if (typeInput) typeInput.value = isReturn ? 'return' : 'purchase';
+
+    if (btnPurchase && btnReturn) {
+      if (isReturn) {
+        btnPurchase.className = 'px-2.5 py-1 rounded-md text-xs font-bold text-slate-600 hover:text-blue-700 transition';
+        btnReturn.className = 'px-2.5 py-1 rounded-md text-xs font-extrabold bg-rose-600 text-white shadow-2xs transition';
+      } else {
+        btnPurchase.className = 'px-2.5 py-1 rounded-md text-xs font-extrabold bg-blue-600 text-white shadow-2xs transition';
+        btnReturn.className = 'px-2.5 py-1 rounded-md text-xs font-bold text-slate-600 hover:text-rose-700 transition';
+      }
+    }
+
+    if (returnBanner) {
+      if (isReturn) returnBanner.classList.remove('hidden');
+      else returnBanner.classList.add('hidden');
+    }
+
+    if (submitBtn) {
+      if (isReturn) {
+        submitBtn.className = 'flex-1 py-3.5 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base shadow-lg shadow-rose-600/20 flex items-center justify-center gap-2 transition';
+      } else {
+        submitBtn.className = 'flex-1 py-3.5 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-extrabold text-sm sm:text-base shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2 transition';
+      }
+    }
+
+    if (submitText && !isEditMode) {
+      submitText.textContent = isReturn ? '반품/취소(-) 내역 저장하기' : '구매이력 저장하기';
+    }
+
+    if (cancelEditBtn) {
+      if (isEditMode || isReturn) cancelEditBtn.classList.remove('hidden');
+      else cancelEditBtn.classList.add('hidden');
+    }
+
+    if (flipExistingValues) {
+      if (state.currentLineItems.length > 0) {
+        state.currentLineItems.forEach(function (li) {
+          var absQty = Math.abs(parseSignedQty(li.qty, 1));
+          li.qty = isReturn ? -absQty : absQty;
+          var absUnit = Math.abs(Number(li.unitPrice) || 0);
+          li.unitPrice = absUnit;
+          var absAmt = Math.abs(Number(li.amount) || (absQty * absUnit));
+          li.amount = isReturn ? -absAmt : absAmt;
+        });
+        renderLineItems();
+      }
+      var amountEl = document.getElementById('input-amount');
+      if (amountEl && amountEl.value.trim()) {
+        var curAmt = Math.abs(parseAmount(amountEl.value));
+        if (curAmt > 0) {
+          amountEl.value = formatNumber(isReturn ? -curAmt : curAmt);
+        }
+      }
+    }
+    updateAmountInputStyle();
+  }
+
+  function toggleAmountSign() {
+    var amountEl = document.getElementById('input-amount');
+    if (!amountEl) return;
+    var curVal = parseAmount(amountEl.value);
+    if (curVal === 0) {
+      var trimmed = amountEl.value.trim();
+      amountEl.value = (trimmed === '-') ? '' : '-';
+      setFormRecordType(amountEl.value === '-' ? 'return' : 'purchase', false);
+      amountEl.focus();
+      return;
+    }
+    var nextVal = -curVal;
+    amountEl.value = formatNumber(nextVal);
+    if (state.currentLineItems.length > 0) {
+      state.currentLineItems.forEach(function (li) {
+        li.qty = -parseSignedQty(li.qty, 1);
+        li.amount = -(Number(li.amount) || 0);
+      });
+      renderLineItems();
+    }
+    setFormRecordType(nextVal < 0 ? 'return' : 'purchase', false);
+  }
+
   // ==================== 구매내역 저장 & 사진만 빠른 저장 ====================
   function savePurchaseRecord(isQuickPhotoOnly) {
     var editIdEl = document.getElementById('edit-record-id');
+    var typeEl = document.getElementById('input-record-type');
     var dateEl = document.getElementById('input-date');
     var catEl = document.getElementById('input-category');
     var vendorEl = document.getElementById('input-vendor');
@@ -1607,6 +1780,7 @@
     var memoEl = document.getElementById('input-memo');
 
     var editId = editIdEl ? editIdEl.value.trim() : '';
+    var recordType = (typeEl && typeEl.value === 'return') ? 'return' : 'purchase';
     var dateVal = (dateEl && dateEl.value) ? dateEl.value : getTodayStr();
     var catVal = (catEl && catEl.value) ? catEl.value : '복사기 부품';
     var vendorVal = (vendorEl && vendorEl.value.trim()) ? normalizeVendorName(vendorEl.value.trim()) : (isQuickPhotoOnly ? '미지정(사진기록)' : '');
@@ -1614,6 +1788,14 @@
     var amountVal = amountEl ? parseAmount(amountEl.value) : 0;
     var paymentVal = paymentEl ? paymentEl.value : '세금계산서(월결제)';
     var memoVal = memoEl ? memoEl.value.trim() : '';
+
+    // 반품/취소 모드인데 금액을 양수로 입력했다면 자동으로 음수 처리
+    if (recordType === 'return' && amountVal > 0) {
+      amountVal = -amountVal;
+    }
+    if (amountVal < 0 || state.currentLineItems.some(function (li) { return Number(li.qty) < 0 || Number(li.amount) < 0; })) {
+      recordType = 'return';
+    }
 
     if (!isQuickPhotoOnly) {
       if (!vendorVal) {
@@ -1632,6 +1814,11 @@
     }
 
     var recordId = editId || ('pm_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7));
+    var existingIdx = state.records.findIndex(function (r) {
+      return r && r.id === recordId;
+    });
+    var prevStatus = (existingIdx !== -1 && state.records[existingIdx] && state.records[existingIdx].status) ? state.records[existingIdx].status : 'active';
+
     var recordObj = {
       id: recordId,
       date: dateVal,
@@ -1641,14 +1828,12 @@
       amount: amountVal,
       payment: paymentVal,
       memo: memoVal,
+      recordType: recordType,
+      status: prevStatus,
       lineItems: state.currentLineItems.slice(),
       photoDataUrl: state.currentPhotoDataUrl || '',
       updatedAt: new Date().toISOString()
     };
-
-    var existingIdx = state.records.findIndex(function (r) {
-      return r && r.id === recordId;
-    });
 
     if (existingIdx !== -1) {
       state.records[existingIdx] = recordObj;
@@ -1663,7 +1848,13 @@
     resetPurchaseForm();
     renderAllViews();
 
-    showToast(editId ? '✅ 구매내역이 수정되었습니다.' : '✅ 구매이력이 저장되었습니다.');
+    if (editId) {
+      showToast('✅ 구매내역이 수정되었습니다.');
+    } else if (recordType === 'return') {
+      showToast('↩️ 반품/취소(-) 내역이 저장되었습니다.', 'info');
+    } else {
+      showToast('✅ 구매이력이 저장되었습니다.');
+    }
   }
 
   function resetPurchaseForm() {
@@ -1687,6 +1878,7 @@
 
     state.currentPhotoDataUrl = '';
     state.currentLineItems = [];
+    setFormRecordType('purchase', false);
     updatePhotoPreviewUI();
     renderLineItems();
   }
@@ -1710,7 +1902,118 @@
     }
   }
 
-  // ==================== 수정 / 삭제 / 사진 확대 ====================
+  // ==================== 수정 / 취소 / 반품 / 삭제 / 사진 확대 ====================
+  var cancelModalTargetId = null;
+
+  function openCancelModal(recordId) {
+    var target = state.records.find(function (r) { return r && r.id === recordId; });
+    if (!target) return;
+    cancelModalTargetId = recordId;
+    var modal = document.getElementById('modal-cancel-record');
+    var summaryBox = document.getElementById('cancel-modal-target-summary');
+    if (summaryBox) {
+      summaryBox.innerHTML =
+        '<div class="font-extrabold text-slate-900">' + escapeHtml(target.summary || '') + '</div>' +
+        '<div class="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">' +
+          '<span class="font-mono">' + escapeHtml(target.date || '') + '</span>' +
+          '<span>·</span>' +
+          '<span class="font-bold text-slate-700">🏢 ' + escapeHtml(target.vendor || '기타') + '</span>' +
+          '<span>·</span>' +
+          '<span class="font-extrabold text-blue-700 font-mono">' + formatNumber(target.amount || 0) + '원</span>' +
+        '</div>';
+    }
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  function closeCancelModal() {
+    cancelModalTargetId = null;
+    var modal = document.getElementById('modal-cancel-record');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  function markRecordCancelled(recordId) {
+    var target = state.records.find(function (r) { return r && r.id === recordId; });
+    if (!target) return;
+    target.status = 'cancelled';
+    target.cancelledAt = new Date().toISOString();
+    target.updatedAt = new Date().toISOString();
+    saveLocalRecords();
+    syncRecordToCloud(target);
+    closeCancelModal();
+    renderAllViews();
+    showToast('🚫 구매취소 처리되었습니다. (합계에서 제외 · 언제든 복구 가능)', 'info');
+  }
+
+  function restoreCancelledRecord(recordId) {
+    var target = state.records.find(function (r) { return r && r.id === recordId; });
+    if (!target) return;
+    target.status = 'active';
+    delete target.cancelledAt;
+    target.updatedAt = new Date().toISOString();
+    saveLocalRecords();
+    syncRecordToCloud(target);
+    renderAllViews();
+    showToast('↩️ 구매취소가 복구되어 합계에 다시 반영되었습니다.');
+  }
+
+  function startReturnRecordFrom(recordId) {
+    var target = state.records.find(function (r) { return r && r.id === recordId; });
+    if (!target) return;
+    closeCancelModal();
+    switchTab('register');
+
+    var editIdEl = document.getElementById('edit-record-id');
+    var dateEl = document.getElementById('input-date');
+    var catEl = document.getElementById('input-category');
+    var vendorEl = document.getElementById('input-vendor');
+    var summaryEl = document.getElementById('input-summary');
+    var amountEl = document.getElementById('input-amount');
+    var paymentEl = document.getElementById('input-payment');
+    var memoEl = document.getElementById('input-memo');
+    var titleEl = document.getElementById('form-mode-title');
+
+    if (editIdEl) editIdEl.value = '';
+    if (dateEl) dateEl.value = getTodayStr();
+    if (catEl) catEl.value = target.category || '복사기 부품';
+    if (vendorEl) vendorEl.value = target.vendor || '';
+    var baseSummary = String(target.summary || '').replace(/^\[반품\/취소\]\s*/, '');
+    if (summaryEl) summaryEl.value = '[반품/취소] ' + baseSummary;
+    var negAmt = -Math.abs(Number(target.amount) || 0);
+    if (amountEl) amountEl.value = formatNumber(negAmt);
+    if (paymentEl) paymentEl.value = target.payment || '세금계산서(월결제)';
+    if (memoEl) memoEl.value = '원본 반품/취소 (' + (target.date || '') + ' 구매건)';
+
+    state.currentPhotoDataUrl = '';
+    if (Array.isArray(target.lineItems) && target.lineItems.length > 0) {
+      state.currentLineItems = target.lineItems.map(function (li) {
+        var absQty = Math.abs(parseSignedQty(li.qty, 1));
+        var absUp = Math.abs(Number(li.unitPrice) || 0);
+        var absAmt = Math.abs(Number(li.amount) || (absQty * absUp));
+        return {
+          name: li.name || '',
+          qty: -absQty,
+          unitPrice: absUp,
+          amount: -absAmt
+        };
+      });
+    } else {
+      state.currentLineItems = [{
+        name: baseSummary,
+        qty: -1,
+        unitPrice: Math.abs(Number(target.amount) || 0),
+        amount: negAmt
+      }];
+    }
+
+    setFormRecordType('return', false);
+    updatePhotoPreviewUI();
+    renderLineItems();
+    if (titleEl) titleEl.innerHTML = '<span>↩️</span> 반품/취소(-) 전표 등록 모드';
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showToast('↩️ 마이너스(-) 반품/취소 전표를 준비했습니다. 수량을 확인 후 저장하세요.', 'info');
+  }
+
   function startEditRecord(recordId) {
     var target = state.records.find(function (r) { return r && r.id === recordId; });
     if (!target) return;
@@ -1740,6 +2043,7 @@
     state.currentPhotoDataUrl = target.photoDataUrl || '';
     state.currentLineItems = Array.isArray(target.lineItems) ? JSON.parse(JSON.stringify(target.lineItems)) : [];
 
+    setFormRecordType(isRecordReturn(target) ? 'return' : 'purchase', false);
     updatePhotoPreviewUI();
     renderLineItems();
 
@@ -1751,7 +2055,7 @@
   }
 
   function deleteRecord(recordId) {
-    if (!confirm('이 구매내역을 삭제하시겠습니까?')) return;
+    if (!confirm('이 구매내역을 영구 삭제하시겠습니까?\n(취소 이력을 남기려면 [삭제] 대신 [취소] 버튼을 이용하세요)')) return;
     state.records = state.records.filter(function (r) {
       return r && r.id !== recordId;
     });
@@ -1795,46 +2099,74 @@
   function createRecordCardHtml(r) {
     var hasPhoto = Boolean(r.photoDataUrl);
     var hasLineItems = Array.isArray(r.lineItems) && r.lineItems.length > 0;
+    var isCancelled = isRecordCancelled(r);
+    var isReturn = isRecordReturn(r);
     var lineItemsHtml = '';
 
     if (hasLineItems) {
       var rows = r.lineItems.map(function (li) {
+        var q = parseSignedQty(li.qty, 1);
+        var amt = Number(li.amount) || 0;
+        var negQtyClass = q < 0 ? 'text-rose-600 font-extrabold' : 'text-slate-800';
+        var negAmtClass = amt < 0 ? 'text-rose-600 font-bold' : '';
         return '<div class="flex justify-between text-[11px] text-slate-600 py-0.5 border-b border-slate-100 last:border-0">' +
-          '<span class="truncate pr-2">• ' + escapeHtml(li.name) + ' <strong class="text-slate-800">x' + Number(li.qty || 1) + '</strong></span>' +
-          '<span class="shrink-0 font-mono">' + formatNumber(li.amount || 0) + '원</span>' +
+          '<span class="truncate pr-2">• ' + escapeHtml(li.name) + ' <strong class="' + negQtyClass + '">x' + q + '</strong></span>' +
+          '<span class="shrink-0 font-mono ' + negAmtClass + '">' + formatNumber(amt) + '원</span>' +
         '</div>';
       }).join('');
       lineItemsHtml = '<div class="mt-2 bg-slate-50 rounded-lg p-2 border border-slate-200/80">' + rows + '</div>';
     }
 
+    var cardClass = isCancelled
+      ? 'bg-slate-50/90 rounded-xl p-3.5 sm:p-4 border border-rose-200/90 opacity-75 transition flex flex-col sm:flex-row gap-3 justify-between'
+      : (isReturn
+        ? 'bg-rose-50/25 rounded-xl p-3.5 sm:p-4 border border-rose-200 shadow-2xs hover:border-rose-300 transition flex flex-col sm:flex-row gap-3 justify-between'
+        : 'bg-white rounded-xl p-3.5 sm:p-4 border border-slate-200 shadow-2xs hover:border-blue-300 transition flex flex-col sm:flex-row gap-3 justify-between');
+
+    var amountClass = isCancelled
+      ? 'text-base sm:text-lg font-extrabold text-slate-400 line-through font-mono'
+      : (isReturn
+        ? 'text-base sm:text-lg font-extrabold text-rose-600 font-mono'
+        : 'text-base sm:text-lg font-extrabold text-blue-700 font-mono');
+
+    var statusBadgeHtml = isCancelled
+      ? '<span class="text-[11px] px-2 py-0.5 rounded-full bg-rose-600 text-white font-extrabold">🚫 구매취소</span>'
+      : (isReturn
+        ? '<span class="text-[11px] px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-300 font-extrabold">↩️ 반품/취소(-)</span>'
+        : '');
+
     return (
-      '<div class="bg-white rounded-xl p-3.5 sm:p-4 border border-slate-200 shadow-2xs hover:border-blue-300 transition flex flex-col sm:flex-row gap-3 justify-between">' +
+      '<div class="' + cardClass + '">' +
         '<div class="flex gap-3 flex-1 min-w-0">' +
           (hasPhoto
             ? '<div class="w-16 h-16 sm:w-20 sm:h-20 rounded-lg overflow-hidden bg-slate-900 border border-slate-200 shrink-0 cursor-pointer relative group btn-view-photo" data-id="' + escapeHtml(r.id) + '" title="클릭하여 사진/명세서 확대">' +
                 '<img src="' + r.photoDataUrl + '" alt="명세서 썸네일" class="w-full h-full object-cover group-hover:scale-105 transition">' +
                 '<span class="absolute bottom-0 inset-x-0 bg-black/60 text-white text-[10px] text-center py-0.5">🔍 확대</span>' +
               '</div>'
-            : '<div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center shrink-0 text-xl">' +
-                (r.category === '복사기 부품' ? '🖨️' : (r.category === '컴퓨터 부품' ? '💻' : '🧾')) +
+            : '<div class="w-12 h-12 sm:w-14 sm:h-14 rounded-xl ' + (isReturn ? 'bg-rose-100 text-rose-500' : 'bg-slate-100 text-slate-400') + ' flex items-center justify-center shrink-0 text-xl">' +
+                (isCancelled ? '🚫' : (isReturn ? '↩️' : (r.category === '복사기 부품' ? '🖨️' : (r.category === '컴퓨터 부품' ? '💻' : '🧾')))) +
               '</div>') +
           '<div class="flex-1 min-w-0">' +
             '<div class="flex flex-wrap items-center gap-1.5 mb-1">' +
+              statusBadgeHtml +
               '<span class="text-xs font-bold text-slate-500 font-mono">' + escapeHtml(r.date) + '</span>' +
               getCategoryBadgeHtml(r.category) +
               '<button type="button" data-vendor="' + escapeHtml(r.vendor || '기타') + '" class="btn-card-filter-vendor text-xs font-extrabold text-slate-900 bg-slate-100 hover:bg-blue-100 hover:text-blue-800 px-2 py-0.5 rounded-md transition cursor-pointer" title="클릭하여 이 업체 내역만 보기">🏢 ' + escapeHtml(r.vendor) + '</button>' +
               (r.payment ? '<span class="text-[11px] text-slate-400">' + escapeHtml(r.payment) + '</span>' : '') +
             '</div>' +
-            '<div class="text-sm sm:text-base font-extrabold text-slate-900 break-words">' + escapeHtml(r.summary) + '</div>' +
+            '<div class="text-sm sm:text-base font-extrabold break-words ' + (isCancelled ? 'text-slate-400 line-through' : 'text-slate-900') + '">' + escapeHtml(r.summary) + '</div>' +
             (r.memo ? '<div class="text-xs text-slate-500 mt-0.5">📝 ' + escapeHtml(r.memo) + '</div>' : '') +
             lineItemsHtml +
           '</div>' +
         '</div>' +
         '<div class="flex sm:flex-col items-center sm:items-end justify-between border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-100 shrink-0 gap-2">' +
-          '<div class="text-base sm:text-lg font-extrabold text-blue-700 font-mono">' + formatNumber(r.amount) + '원</div>' +
-          '<div class="flex items-center gap-1.5">' +
+          '<div class="' + amountClass + '">' + formatNumber(r.amount) + '원</div>' +
+          '<div class="flex items-center gap-1.5 flex-wrap justify-end">' +
             (hasPhoto ? '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-view-photo text-xs px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">명세서 사진</button>' : '') +
-            '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-edit-record text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold">수정</button>' +
+            (isCancelled
+              ? '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-restore-record text-xs px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 font-bold">↩️ 취소복구</button>'
+              : '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-edit-record text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 font-semibold">수정</button>' +
+                '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-cancel-record text-xs px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 font-bold">취소</button>') +
             '<button type="button" data-id="' + escapeHtml(r.id) + '" class="btn-delete-record text-xs px-2.5 py-1 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 font-semibold">삭제</button>' +
           '</div>' +
         '</div>' +
@@ -1858,6 +2190,20 @@
       el.addEventListener('click', function () {
         var id = el.getAttribute('data-id');
         startEditRecord(id);
+      });
+    });
+
+    container.querySelectorAll('.btn-cancel-record').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-id');
+        openCancelModal(id);
+      });
+    });
+
+    container.querySelectorAll('.btn-restore-record').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var id = el.getAttribute('data-id');
+        restoreCancelledRecord(id);
       });
     });
 
@@ -1892,10 +2238,10 @@
   function renderHeaderSummary() {
     var currentMonth = getTodayStr().slice(0, 7);
     var monthRecords = state.records.filter(function (r) {
-      return r && r.date && r.date.slice(0, 7) === currentMonth;
+      return r && !isRecordCancelled(r) && r.date && r.date.slice(0, 7) === currentMonth;
     });
     var monthSum = monthRecords.reduce(function (acc, cur) {
-      return acc + (Number(cur.amount) || 0);
+      return acc + getEffectiveAmount(cur);
     }, 0);
 
     var uniqueVendors = {};
@@ -2085,8 +2431,10 @@
 
   function formatShortWon(amount) {
     var n = Number(amount) || 0;
-    if (n >= 100000000) return (n / 100000000).toFixed(1).replace(/\.0$/, '') + '억';
-    if (n >= 10000) return Math.round(n / 10000).toLocaleString('ko-KR') + '만';
+    var sign = n < 0 ? '-' : '';
+    var abs = Math.abs(n);
+    if (abs >= 100000000) return sign + (abs / 100000000).toFixed(1).replace(/\.0$/, '') + '억';
+    if (abs >= 10000) return sign + Math.round(abs / 10000).toLocaleString('ko-KR') + '만';
     return formatNumber(n) + '원';
   }
 
@@ -2103,7 +2451,7 @@
       var vName = r.vendor || '기타';
       if (!vendorMap[vName]) vendorMap[vName] = { name: vName, count: 0, sum: 0, latestDate: '' };
       vendorMap[vName].count += 1;
-      vendorMap[vName].sum += Number(r.amount) || 0;
+      vendorMap[vName].sum += getEffectiveAmount(r);
       if (r.date && r.date > vendorMap[vName].latestDate) {
         vendorMap[vName].latestDate = r.date;
       }
@@ -2251,7 +2599,7 @@
       var ym = r.date.slice(0, 7);
       if (!monthMap[ym]) monthMap[ym] = { count: 0, sum: 0 };
       monthMap[ym].count += 1;
-      monthMap[ym].sum += Number(r.amount) || 0;
+      monthMap[ym].sum += getEffectiveAmount(r);
     });
 
     var sortedMonths = Object.keys(monthMap).sort(function (a, b) {
@@ -2315,7 +2663,7 @@
     var totalSum = 0;
     var filteredVendorSet = {};
     filtered.forEach(function (r) {
-      totalSum += Number(r.amount) || 0;
+      totalSum += getEffectiveAmount(r);
       filteredVendorSet[r.vendor || '기타'] = true;
     });
 
@@ -2366,12 +2714,13 @@
         }
         var g = vMap[vName];
         g.records.push(r);
-        g.sum += Number(r.amount) || 0;
+        var effAmt = getEffectiveAmount(r);
+        g.sum += effAmt;
         if (r.date && r.date > g.latestDate) g.latestDate = r.date;
         var ym = (r.date && r.date.length >= 7) ? r.date.slice(0, 7) : '기타';
         if (!g.months[ym]) g.months[ym] = { count: 0, sum: 0 };
         g.months[ym].count += 1;
-        g.months[ym].sum += Number(r.amount) || 0;
+        g.months[ym].sum += effAmt;
       });
 
       vGroups.sort(function (a, b) {
@@ -2495,7 +2844,7 @@
         groups.push(groupMap[ym]);
       }
       groupMap[ym].records.push(r);
-      groupMap[ym].sum += Number(r.amount) || 0;
+      groupMap[ym].sum += getEffectiveAmount(r);
     });
 
     var allMonthsCollapsed = groups.length > 0 && groups.every(function (g) {
@@ -2779,11 +3128,11 @@
     var vendorMonthMap = {};
 
     vendorRecords.forEach(function (r) {
-      var amt = Number(r.amount) || 0;
+      var amt = getEffectiveAmount(r);
       totalVendorAmt += amt;
       var ym = (r.date && r.date.length >= 7) ? r.date.slice(0, 7) : '기타';
       if (!vendorMonthMap[ym]) vendorMonthMap[ym] = { count: 0, amount: 0 };
-      vendorMonthMap[ym].count += 1;
+      if (!isRecordCancelled(r)) vendorMonthMap[ym].count += 1;
       vendorMonthMap[ym].amount += amt;
     });
 
@@ -2850,7 +3199,7 @@
 
     if (recordsHeadingEl) {
       if (selectedStatVendorMonth) {
-        var subSum = displayRecords.reduce(function (a, c) { return a + (Number(c.amount) || 0); }, 0);
+        var subSum = displayRecords.reduce(function (a, c) { return a + getEffectiveAmount(c); }, 0);
         recordsHeadingEl.innerHTML =
           '<span>📋</span> <span>[' + escapeHtml(selectedStatVendor) + '] ' +
           escapeHtml(formatMonthLabel(selectedStatVendorMonth)) + ' 구매 세부내역 (' +
@@ -2883,8 +3232,10 @@
     var monthStatMap = {};
     var vendorMonthMatrix = {}; // vendor -> { ym -> { count, amount } }
 
+    var activeRecordCount = 0;
     state.records.forEach(function (r) {
-      if (!r) return;
+      if (!r || isRecordCancelled(r)) return;
+      activeRecordCount += 1;
       var amt = Number(r.amount) || 0;
       totalAmount += amt;
       if (r.category === '복사기 부품') copierAmount += amt;
@@ -2920,8 +3271,9 @@
     var pcAmtEl = document.getElementById('stat-pc-amount');
     var pcRatioEl = document.getElementById('stat-pc-ratio');
 
+    var cancelledCount = state.records.length - activeRecordCount;
     if (totalAmtEl) totalAmtEl.textContent = formatNumber(totalAmount) + '원';
-    if (totalCntEl) totalCntEl.textContent = '총 ' + state.records.length + '건 기록됨';
+    if (totalCntEl) totalCntEl.textContent = '유효 ' + activeRecordCount + '건' + (cancelledCount > 0 ? ' (취소 ' + cancelledCount + '건 제외)' : ' 기록됨');
     if (copierAmtEl) copierAmtEl.textContent = formatNumber(copierAmount) + '원';
     if (copierRatioEl) {
       var cRatio = totalAmount > 0 ? Math.round((copierAmount / totalAmount) * 100) : 0;
@@ -2951,7 +3303,7 @@
         vendorListEl.innerHTML = '<div class="col-span-full text-xs text-slate-400 py-6 text-center">일치하는 거래처가 없습니다.</div>';
       } else {
         vendorListEl.innerHTML = visibleVendorEntries.map(function (v) {
-          var pct = totalAmount > 0 ? Math.max(4, Math.round((v.amount / totalAmount) * 100)) : 0;
+          var pct = totalAmount > 0 && v.amount > 0 ? Math.min(100, Math.max(4, Math.round((v.amount / totalAmount) * 100))) : 0;
           var isSelected = selectedStatVendor === v.name;
           return (
             '<div data-vendor-name="' + escapeHtml(v.name) + '" class="stat-vendor-row cursor-pointer p-2.5 rounded-xl border transition space-y-1.5 ' +
@@ -3069,7 +3421,7 @@
         catListEl.innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">데이터가 없습니다.</div>';
       } else {
         catListEl.innerHTML = catEntries.map(function (c) {
-          var pct = totalAmount > 0 ? Math.max(4, Math.round((c.amount / totalAmount) * 100)) : 0;
+          var pct = totalAmount > 0 && c.amount > 0 ? Math.min(100, Math.max(4, Math.round((c.amount / totalAmount) * 100))) : 0;
           return (
             '<div class="space-y-1">' +
               '<div class="flex justify-between text-xs">' +
@@ -3102,7 +3454,7 @@
         monthlyListEl.innerHTML = '<div class="text-xs text-slate-400 py-4 text-center">데이터가 없습니다.</div>';
       } else {
         monthlyListEl.innerHTML = monthEntries.map(function (m) {
-          var pct = totalAmount > 0 ? Math.max(4, Math.round((m.amount / totalAmount) * 100)) : 0;
+          var pct = totalAmount > 0 && m.amount > 0 ? Math.min(100, Math.max(4, Math.round((m.amount / totalAmount) * 100))) : 0;
           return (
             '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">' +
               '<div class="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">' +
@@ -3139,15 +3491,17 @@
       return;
     }
 
-    var headers = ['구매일자', '카테고리', '구매처(거래처)', '구매내용(품목요약)', '세부품목내역', '구매금액(원)', '결제구분', '메모'];
+    var headers = ['구매일자', '상태', '카테고리', '구매처(거래처)', '구매내용(품목요약)', '세부품목내역', '구매금액(원)', '결제구분', '메모'];
     var rows = recordsList.map(function (r) {
       var detailStr = Array.isArray(r.lineItems)
         ? r.lineItems.map(function (li) {
-            return (li.name || '') + '(' + (li.qty || 1) + '개/' + (li.amount || 0) + '원)';
+            return (li.name || '') + '(' + parseSignedQty(li.qty, 1) + '개/' + (li.amount || 0) + '원)';
           }).join('; ')
         : '';
+      var statusLabel = isRecordCancelled(r) ? '구매취소' : (isRecordReturn(r) ? '반품/취소(-)' : '정상');
       return [
         r.date || '',
+        statusLabel,
         r.category || '',
         r.vendor || '',
         r.summary || '',
@@ -3740,20 +4094,76 @@
         });
       });
 
-      // 금액 입력 시 천단위 콤마 자동 포맷팅
+      // 금액 입력 시 천단위 콤마 자동 포맷팅 (마이너스 음수 입력 완벽 지원)
       var amountInput = document.getElementById('input-amount');
       if (amountInput) {
         amountInput.addEventListener('input', function (e) {
-          var num = parseAmount(e.target.value);
-          e.target.value = num > 0 ? formatNumber(num) : '';
+          var raw = String(e.target.value || '').trim();
+          if (raw === '' || raw === '-') {
+            if (raw === '-') setFormRecordType('return', false);
+            updateAmountInputStyle();
+            return;
+          }
+          var num = parseAmount(raw);
+          e.target.value = num !== 0 ? formatNumber(num) : '';
+          if (num < 0) {
+            setFormRecordType('return', false);
+          }
+          updateAmountInputStyle();
         });
       }
 
-      // 세부 품목 줄 추가 버튼
+      // 일반 구매(+) / 반품·취소(-) 전환 버튼 및 금액 ± 부호 전환 버튼
+      var btnTypePurchase = document.getElementById('btn-type-purchase');
+      var btnTypeReturn = document.getElementById('btn-type-return');
+      var btnToggleAmountSign = document.getElementById('btn-toggle-amount-sign');
+      var btnCancelEdit = document.getElementById('btn-cancel-edit');
+
+      if (btnTypePurchase) {
+        btnTypePurchase.addEventListener('click', function () {
+          setFormRecordType('purchase', true);
+        });
+      }
+      if (btnTypeReturn) {
+        btnTypeReturn.addEventListener('click', function () {
+          setFormRecordType('return', true);
+        });
+      }
+      if (btnToggleAmountSign) {
+        btnToggleAmountSign.addEventListener('click', toggleAmountSign);
+      }
+      if (btnCancelEdit) {
+        btnCancelEdit.addEventListener('click', function () {
+          resetPurchaseForm();
+          showToast('작업을 취소하고 입력 화면을 초기화했습니다.');
+        });
+      }
+
+      // 구매내역 취소 처리 모달 이벤트
+      var btnCloseCancelModal = document.getElementById('btn-close-cancel-modal');
+      var btnDismissCancelModal = document.getElementById('btn-dismiss-cancel-modal');
+      var btnConfirmMarkCancelled = document.getElementById('btn-confirm-mark-cancelled');
+      var btnConfirmCreateReturn = document.getElementById('btn-confirm-create-return');
+      if (btnCloseCancelModal) btnCloseCancelModal.addEventListener('click', closeCancelModal);
+      if (btnDismissCancelModal) btnDismissCancelModal.addEventListener('click', closeCancelModal);
+      if (btnConfirmMarkCancelled) {
+        btnConfirmMarkCancelled.addEventListener('click', function () {
+          if (cancelModalTargetId) markRecordCancelled(cancelModalTargetId);
+        });
+      }
+      if (btnConfirmCreateReturn) {
+        btnConfirmCreateReturn.addEventListener('click', function () {
+          if (cancelModalTargetId) startReturnRecordFrom(cancelModalTargetId);
+        });
+      }
+
+      // 세부 품목 줄 추가 버튼 (반품/취소 모드면 기본 수량 -1)
       var btnAddItemRow = document.getElementById('btn-add-item-row');
       if (btnAddItemRow) {
         btnAddItemRow.addEventListener('click', function () {
-          state.currentLineItems.push({ name: '', qty: 1, unitPrice: 0, amount: 0 });
+          var typeEl = document.getElementById('input-record-type');
+          var defaultQty = (typeEl && typeEl.value === 'return') ? -1 : 1;
+          state.currentLineItems.push({ name: '', qty: defaultQty, unitPrice: 0, amount: 0 });
           renderLineItems();
         });
       }
