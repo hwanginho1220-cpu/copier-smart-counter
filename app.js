@@ -138,6 +138,21 @@ let currentView = 'dashboard';
 let usageChart = null;
 let anMonthlyChart = null;
 let anRatioChart = null;
+let historyTrendChart = null;
+let historyRatioChart = null;
+
+// Customer Count History view state
+const historyState = {
+    customerId: '',
+    deviceId: 'all',
+    preset: '12m',
+    startMonth: '',
+    endMonth: '',
+    chartMode: 'bar-trend',
+    showContractLine: true,
+    activeTab: 'monthly',
+    sortDesc: true
+};
 
 // Firebase State Variables
 let db = null;
@@ -229,10 +244,23 @@ function loadInvoiceConfig() {
 
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', () => {
-    loadInvoiceConfig();
-    initFirebase();
+    // 1. Prioritize core UI interaction listeners first
     setupEventListeners();
-    initDateInputs();
+    try {
+        initDateInputs();
+    } catch (err) {
+        console.error('날짜 입력 초기화 실패:', err);
+    }
+    try {
+        loadInvoiceConfig();
+    } catch (err) {
+        console.error('명세서 설정 로드 실패:', err);
+    }
+    try {
+        initFirebase();
+    } catch (err) {
+        console.error('Firebase 초기화 실패:', err);
+    }
     switchView('dashboard');
 });
 
@@ -423,6 +451,8 @@ function setupEventListeners() {
             openCustomerModal();
         } else if (currentView === 'parts') {
             openPartModal();
+        } else if (currentView === 'history') {
+            openInspectionModal(null, historyState.customerId || null);
         } else {
             openInspectionModal();
         }
@@ -581,6 +611,9 @@ function setupEventListeners() {
         generateReportBtn.addEventListener('click', generateMonthlyReport);
     }
 
+    // Customer Count History Event Listeners
+    setupHistoryEventListeners();
+
 
     // Window resize event for report scaling
     window.addEventListener('resize', () => {
@@ -659,6 +692,11 @@ function switchView(viewName) {
             inspectionMonthFilter.value = currentYearMonth;
         }
         renderInspectionsTable();
+    } else if (viewName === 'history') {
+        viewTitle.textContent = '업체별 카운트 히스토리';
+        viewSubtitle.textContent = '고객사별 월간 사용량 추이, 기간별 총 사용량, 평균 사용량 및 카운터 그래프 분석';
+        headerActionBtn.innerHTML = '<i class="fa-solid fa-file-signature"></i><span>점검 기록 등록</span>';
+        renderCustomerHistoryView();
     } else if (viewName === 'parts') {
         viewTitle.textContent = '부품 관리';
         viewSubtitle.textContent = '복사기 점검 시 사용하는 교체 부품의 품목 및 단가 관리';
@@ -1100,9 +1138,9 @@ function renderTopUsageCustomers(currentMonthStr) {
         card.style.padding = '0.75rem 0';
         
         card.innerHTML = `
-            <div style="display:flex; justify-content:space-between; font-size:0.9rem;">
-                <span style="font-weight:600; cursor:pointer; color:var(--text-primary);" onclick="openDetailModal('${item.id}')" title="클릭하여 점검 이력 보기"><span style="color:var(--primary);">${item.name}</span> <span style="font-size:0.75rem; color:var(--text-muted); font-weight:normal;">(${item.model})</span></span>
-                <span style="font-weight:700; color:var(--primary);">${(Number(item.total) || 0).toLocaleString()} 매</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.9rem; gap:0.5rem;">
+                <span style="font-weight:600; cursor:pointer; color:var(--text-primary);" onclick="openCustomerHistory('${item.id}')" title="클릭하여 업체 카운트 히스토리 보기"><span style="color:var(--primary);">${item.name}</span> <span style="font-size:0.75rem; color:var(--text-muted); font-weight:normal;">(${item.model})</span></span>
+                <span style="font-weight:700; color:var(--primary); white-space:nowrap;">${(Number(item.total) || 0).toLocaleString()} 매</span>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:0.75rem; color:var(--text-secondary); margin-bottom:0.2rem;">
                 <span>흑백: ${(Number(item.bw) || 0).toLocaleString()}매</span>
@@ -1492,7 +1530,14 @@ function renderAnalyticsRanking(custStatsList) {
 
         tr.innerHTML = `
             <td style="text-align:center;">${rankBadge}</td>
-            <td><strong style="color:var(--text-primary); cursor:pointer;" onclick="openDetailModal('${item.id}')" title="상세보기">${item.name}</strong></td>
+            <td>
+                <div style="display:flex; align-items:center; gap:0.45rem;">
+                    <strong style="color:var(--text-primary); cursor:pointer;" onclick="openCustomerHistory('${item.id}')" title="카운트 히스토리 · 추이 보기">${item.name}</strong>
+                    <button type="button" class="btn-icon btn-secondary" style="padding:0.18rem 0.38rem; font-size:0.72rem;" onclick="openCustomerHistory('${item.id}')" title="카운트 히스토리 분석">
+                        <i class="fa-solid fa-chart-line" style="color:#34d399;"></i>
+                    </button>
+                </div>
+            </td>
             <td><span style="font-size:0.85rem; color:var(--text-secondary);">${item.model}</span></td>
             <td style="text-align:right;"><strong style="color:var(--primary);">${item.total.toLocaleString()}</strong></td>
             <td style="text-align:right; color:#60a5fa;">${item.bw.toLocaleString()}</td>
@@ -1739,6 +1784,7 @@ function renderCustomersTable() {
             </td>
             <td data-label="관리">
                 <div style="display:flex; gap:0.35rem;">
+                    <button class="btn-icon btn-secondary" onclick="openCustomerHistory('${cust.id}')" title="카운트 히스토리 · 사용량 추이"><i class="fa-solid fa-chart-line" style="color: #34d399;"></i></button>
                     <button class="btn-icon btn-secondary" onclick="openDetailModal('${cust.id}')" title="상세 정보"><i class="fa-solid fa-eye" style="color: var(--primary);"></i></button>
                     <button class="btn-icon btn-secondary" onclick="openCustomerModal('${cust.id}')" title="수정"><i class="fa-solid fa-pen-to-square" style="color: var(--warning);"></i></button>
                     <button class="btn-icon btn-danger" onclick="deleteCustomer('${cust.id}')" title="삭제"><i class="fa-solid fa-trash"></i></button>
@@ -2365,6 +2411,8 @@ function refreshAllViews() {
         renderCustomersTable();
     } else if (currentView === 'inspections') {
         renderInspectionsTable();
+    } else if (currentView === 'history') {
+        renderCustomerHistoryView();
     } else if (currentView === 'parts') {
         renderPartsTable();
     } else if (currentView === 'analytics') {
@@ -3066,12 +3114,22 @@ function openDetailModal(customerId) {
 
     modal.classList.add('active');
 
-    // Bind edit button in details popup
+    // Bind history & edit buttons in details popup
+    const historyBtn = document.getElementById('openHistoryFromDetailBtn');
+    if (historyBtn) {
+        historyBtn.onclick = () => {
+            closeDetailModal();
+            openCustomerHistory(customerId);
+        };
+    }
+
     const editBtn = document.getElementById('editCustomerFromDetailBtn');
-    editBtn.onclick = () => {
-        closeDetailModal();
-        openCustomerModal(customerId);
-    };
+    if (editBtn) {
+        editBtn.onclick = () => {
+            closeDetailModal();
+            openCustomerModal(customerId);
+        };
+    }
 }
 
 window.openDetailModal = openDetailModal;
@@ -5158,3 +5216,1476 @@ window.printAllInvoices = function() {
         }, 50);
     }
 };
+
+// ==========================================
+// CUSTOMER COUNT HISTORY & ANALYTICS MODULE
+// ==========================================
+
+function escapeHistoryHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function shiftYearMonth(ym, deltaMonths) {
+    if (!ym || ym.length < 7) return '';
+    const parts = ym.split('-');
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10) - 1;
+    if (isNaN(year) || isNaN(month)) return '';
+    const d = new Date(year, month + deltaMonths, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatYearMonthShort(ym) {
+    if (!ym || ym.length < 7) return ym || '-';
+    const parts = ym.split('-');
+    return `${parts[0].slice(2)}년 ${parseInt(parts[1], 10)}월`;
+}
+
+function formatYearMonthFull(ym) {
+    if (!ym || ym.length < 7) return ym || '-';
+    const parts = ym.split('-');
+    return `${parts[0]}년 ${parseInt(parts[1], 10)}월`;
+}
+
+function setupHistoryEventListeners() {
+    const searchInput = document.getElementById('historyCustomerSearch');
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            populateHistoryCustomerSelect(true);
+        });
+    }
+
+    const custSelect = document.getElementById('historyCustomerSelect');
+    if (custSelect) {
+        custSelect.addEventListener('change', (e) => {
+            historyState.customerId = e.target.value || '';
+            historyState.deviceId = 'all';
+            renderCustomerHistoryContent();
+        });
+    }
+
+    const devSelect = document.getElementById('historyDeviceFilter');
+    if (devSelect) {
+        devSelect.addEventListener('change', (e) => {
+            historyState.deviceId = e.target.value || 'all';
+            renderCustomerHistoryContent();
+        });
+    }
+
+    const presetContainer = document.getElementById('historyPeriodPresets');
+    if (presetContainer) {
+        presetContainer.querySelectorAll('.history-preset-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const preset = btn.getAttribute('data-preset') || '12m';
+                historyState.preset = preset;
+                applyHistoryPresetDates(preset);
+                updateHistoryPresetButtonsUI();
+                renderCustomerHistoryContent();
+            });
+        });
+    }
+
+    const startInput = document.getElementById('historyStartMonth');
+    const endInput = document.getElementById('historyEndMonth');
+    const onCustomMonthChange = () => {
+        historyState.preset = 'custom';
+        historyState.startMonth = startInput ? startInput.value : '';
+        historyState.endMonth = endInput ? endInput.value : '';
+        if (historyState.startMonth && historyState.endMonth && historyState.startMonth > historyState.endMonth) {
+            const tmp = historyState.startMonth;
+            historyState.startMonth = historyState.endMonth;
+            historyState.endMonth = tmp;
+            if (startInput) startInput.value = historyState.startMonth;
+            if (endInput) endInput.value = historyState.endMonth;
+        }
+        updateHistoryPresetButtonsUI();
+        renderCustomerHistoryContent();
+    };
+    if (startInput) startInput.addEventListener('change', onCustomMonthChange);
+    if (endInput) endInput.addEventListener('change', onCustomMonthChange);
+
+    const chartModeContainer = document.getElementById('histChartModeBtns');
+    if (chartModeContainer) {
+        chartModeContainer.querySelectorAll('.hist-mode-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                historyState.chartMode = btn.getAttribute('data-mode') || 'bar-trend';
+                chartModeContainer.querySelectorAll('.hist-mode-btn').forEach(b => {
+                    b.classList.toggle('active', b === btn);
+                });
+                renderCustomerHistoryContent();
+            });
+        });
+    }
+
+    const contractLineToggle = document.getElementById('histShowContractLine');
+    if (contractLineToggle) {
+        contractLineToggle.addEventListener('change', (e) => {
+            historyState.showContractLine = !!e.target.checked;
+            renderCustomerHistoryContent();
+        });
+    }
+
+    const tableTabs = document.getElementById('historyTableTabs');
+    if (tableTabs) {
+        tableTabs.querySelectorAll('.hist-tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                historyState.activeTab = btn.getAttribute('data-tab') || 'monthly';
+                updateHistoryTableTabsUI();
+            });
+        });
+    }
+}
+
+function applyHistoryPresetDates(preset) {
+    const todayYm = getLocalDateString().substring(0, 7);
+    const currentYear = todayYm.substring(0, 4);
+    const startEl = document.getElementById('historyStartMonth');
+    const endEl = document.getElementById('historyEndMonth');
+
+    if (preset === '3m') {
+        historyState.startMonth = shiftYearMonth(todayYm, -2);
+        historyState.endMonth = todayYm;
+    } else if (preset === '6m') {
+        historyState.startMonth = shiftYearMonth(todayYm, -5);
+        historyState.endMonth = todayYm;
+    } else if (preset === '12m') {
+        historyState.startMonth = shiftYearMonth(todayYm, -11);
+        historyState.endMonth = todayYm;
+    } else if (preset === 'thisYear') {
+        historyState.startMonth = `${currentYear}-01`;
+        historyState.endMonth = `${currentYear}-12`;
+    } else if (preset === 'all') {
+        historyState.startMonth = '';
+        historyState.endMonth = '';
+    }
+
+    if (startEl) startEl.value = historyState.startMonth || '';
+    if (endEl) endEl.value = historyState.endMonth || '';
+}
+
+function updateHistoryPresetButtonsUI() {
+    const presetContainer = document.getElementById('historyPeriodPresets');
+    if (!presetContainer) return;
+    presetContainer.querySelectorAll('.history-preset-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-preset') === historyState.preset);
+    });
+}
+
+function updateHistoryTableTabsUI() {
+    const tableTabs = document.getElementById('historyTableTabs');
+    if (tableTabs) {
+        tableTabs.querySelectorAll('.hist-tab-btn').forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-tab') === historyState.activeTab);
+        });
+    }
+    const monthlyPanel = document.getElementById('histMonthlyTablePanel');
+    const recordsPanel = document.getElementById('histRecordsTablePanel');
+    if (monthlyPanel) monthlyPanel.style.display = historyState.activeTab === 'monthly' ? 'block' : 'none';
+    if (recordsPanel) recordsPanel.style.display = historyState.activeTab === 'records' ? 'block' : 'none';
+}
+
+function openCustomerHistory(customerId) {
+    if (customerId !== undefined && customerId !== null) {
+        historyState.customerId = String(customerId);
+        historyState.deviceId = 'all';
+    }
+    const searchInput = document.getElementById('historyCustomerSearch');
+    if (searchInput) searchInput.value = '';
+    switchView('history');
+}
+window.openCustomerHistory = openCustomerHistory;
+
+function openInspectionForHistoryCustomer() {
+    openInspectionModal(null, historyState.customerId || null);
+}
+window.openInspectionForHistoryCustomer = openInspectionForHistoryCustomer;
+
+function setHistoryPresetAll() {
+    historyState.preset = 'all';
+    applyHistoryPresetDates('all');
+    updateHistoryPresetButtonsUI();
+    renderCustomerHistoryContent();
+}
+window.setHistoryPresetAll = setHistoryPresetAll;
+
+function toggleHistorySortOrder() {
+    historyState.sortDesc = !historyState.sortDesc;
+    const btn = document.getElementById('histSortOrderBtn');
+    if (btn) {
+        btn.innerHTML = historyState.sortDesc
+            ? '<i class="fa-solid fa-arrow-down-wide-short"></i> 최신순'
+            : '<i class="fa-solid fa-arrow-up-short-wide"></i> 과거순';
+    }
+    renderCustomerHistoryContent();
+}
+window.toggleHistorySortOrder = toggleHistorySortOrder;
+
+function editInspectionFromHistory(id) {
+    openInspectionModal(id);
+}
+window.editInspectionFromHistory = editInspectionFromHistory;
+
+async function deleteInspectionFromHistory(id, customerId) {
+    if (!confirm('이 점검 기록을 삭제하시겠습니까? 삭제 후 사용량(증감)이 자동으로 재계산됩니다.')) return;
+    if (isCloudMode && db) {
+        try {
+            await db.collection('inspections').doc(id).delete();
+            state.inspections = state.inspections.filter(i => String(i.id) !== String(id));
+            await recalculateUsageForCustomer(customerId);
+            refreshAllViews();
+            showToast('점검 기록이 삭제되었습니다.', 'success');
+        } catch (err) {
+            console.error('점검 기록 삭제 실패:', err);
+            alert('삭제에 실패했습니다: ' + err.message);
+        }
+    } else {
+        state.inspections = state.inspections.filter(i => String(i.id) !== String(id));
+        saveToStorage();
+        await recalculateUsageForCustomer(customerId);
+        refreshAllViews();
+        showToast('점검 기록이 삭제되었습니다.', 'success');
+    }
+}
+window.deleteInspectionFromHistory = deleteInspectionFromHistory;
+
+function populateHistoryCustomerSelect(autoSelectIfFiltered = false) {
+    const select = document.getElementById('historyCustomerSelect');
+    if (!select) return;
+
+    const searchEl = document.getElementById('historyCustomerSearch');
+    const query = searchEl ? searchEl.value.toLowerCase().trim() : '';
+
+    // Count inspections per customer for display
+    const inspCountMap = {};
+    state.inspections.forEach(i => {
+        const cid = String(i.customerId);
+        inspCountMap[cid] = (inspCountMap[cid] || 0) + 1;
+    });
+
+    const filteredCustomers = [...state.customers].filter(c => {
+        if (!query) return true;
+        const matchName = (c.name || '').toLowerCase().includes(query);
+        const matchDev = c.devices && c.devices.some(d =>
+            (d.model && d.model.toLowerCase().includes(query)) ||
+            (d.name && d.name.toLowerCase().includes(query)) ||
+            (d.serial && d.serial.toLowerCase().includes(query))
+        );
+        return matchName || matchDev;
+    }).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko', { sensitivity: 'base' }));
+
+    select.innerHTML = '';
+
+    if (filteredCustomers.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = query ? '검색된 고객사가 없습니다' : '등록된 고객사가 없습니다';
+        select.appendChild(opt);
+        if (autoSelectIfFiltered) {
+            renderCustomerHistoryContent();
+        }
+        return;
+    }
+
+    filteredCustomers.forEach(cust => {
+        const opt = document.createElement('option');
+        opt.value = String(cust.id);
+        const devCount = (cust.devices && cust.devices.length) ? cust.devices.length : 1;
+        const recCount = inspCountMap[String(cust.id)] || 0;
+        opt.textContent = `${cust.name} (${devCount}대 · 기록 ${recCount}건)`;
+        select.appendChild(opt);
+    });
+
+    // Preserve currently selected customer if still in filtered list; otherwise pick best default
+    const hasCurrent = filteredCustomers.some(c => String(c.id) === String(historyState.customerId));
+    if (hasCurrent) {
+        select.value = String(historyState.customerId);
+    } else if (!query || autoSelectIfFiltered) {
+        // Pick customer with most inspection records when nothing is selected yet, else first filtered match
+        let defaultCust = filteredCustomers[0];
+        if (!query) {
+            const withRecords = [...filteredCustomers].sort((a, b) => (inspCountMap[String(b.id)] || 0) - (inspCountMap[String(a.id)] || 0));
+            if (withRecords.length > 0 && (inspCountMap[String(withRecords[0].id)] || 0) > 0) {
+                defaultCust = withRecords[0];
+            }
+        }
+        historyState.customerId = String(defaultCust.id);
+        historyState.deviceId = 'all';
+        select.value = historyState.customerId;
+    }
+
+    if (autoSelectIfFiltered) {
+        renderCustomerHistoryContent();
+    }
+}
+
+function renderCustomerHistoryView() {
+    try {
+        if (!historyState.startMonth && !historyState.endMonth && historyState.preset !== 'all') {
+            applyHistoryPresetDates(historyState.preset || '12m');
+        }
+        updateHistoryPresetButtonsUI();
+        updateHistoryTableTabsUI();
+        populateHistoryCustomerSelect(false);
+        renderCustomerHistoryContent();
+    } catch (err) {
+        console.error('업체별 카운트 히스토리 뷰 렌더링 오류:', err);
+    }
+}
+
+/**
+ * Chronologically enriches all inspection records for a customer across all devices
+ * so every record has accurate per-device usage and baseline flags prior to period filtering.
+ */
+function computeCustomerEnrichedRecords(customer) {
+    const custId = String(customer.id);
+    const devices = (customer.devices && customer.devices.length > 0)
+        ? customer.devices
+        : [{ id: custId + '-dev1', name: '복사기 기본', model: customer.copierModel || '미지정', serial: '', contractBw: 0, contractColor: 0, price: 0 }];
+
+    const deviceMap = {};
+    devices.forEach(d => {
+        deviceMap[String(d.id)] = d;
+    });
+    const fallbackDevId = String(devices[0].id);
+
+    const rawInsps = state.inspections
+        .filter(i => String(i.customerId) === custId)
+        .map(i => {
+            let devId = i.deviceId ? String(i.deviceId) : fallbackDevId;
+            if (devices.length === 1 || !deviceMap[devId]) {
+                devId = fallbackDevId;
+            }
+            const dateStr = (i.date && typeof i.date === 'string') ? i.date : getLocalDateString();
+            return {
+                ...i,
+                resolvedDeviceId: devId,
+                dateStr: dateStr,
+                month: dateStr.substring(0, 7)
+            };
+        });
+
+    rawInsps.sort((a, b) => {
+        const ta = a.dateStr ? new Date(a.dateStr).getTime() : 0;
+        const tb = b.dateStr ? new Date(b.dateStr).getTime() : 0;
+        if (ta !== tb) return ta - tb;
+        return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+    const groupedByDevice = {};
+    rawInsps.forEach(rec => {
+        if (!groupedByDevice[rec.resolvedDeviceId]) {
+            groupedByDevice[rec.resolvedDeviceId] = [];
+        }
+        groupedByDevice[rec.resolvedDeviceId].push(rec);
+    });
+
+    const enriched = [];
+    Object.keys(groupedByDevice).forEach(devId => {
+        const dev = deviceMap[devId] || devices[0];
+        const list = groupedByDevice[devId];
+        list.forEach((rec, idx) => {
+            const currBw = Number(rec.bwCounter) || 0;
+            const currColor = Number(rec.colorCounter) || 0;
+            let bwUsage = Number(rec.bwUsage) || 0;
+            let colorUsage = Number(rec.colorUsage) || 0;
+            let prevBwCounter = null;
+            let prevColorCounter = null;
+            let isBaseline = false;
+
+            if (idx === 0) {
+                isBaseline = (bwUsage === 0 && colorUsage === 0);
+            } else {
+                const prev = list[idx - 1];
+                prevBwCounter = Number(prev.bwCounter) || 0;
+                prevColorCounter = Number(prev.colorCounter) || 0;
+                const calcBw = Math.max(0, currBw - prevBwCounter);
+                const calcColor = Math.max(0, currColor - prevColorCounter);
+                if (bwUsage === 0 && calcBw > 0) bwUsage = calcBw;
+                if (colorUsage === 0 && calcColor > 0) colorUsage = calcColor;
+            }
+
+            enriched.push({
+                ...rec,
+                bwCounterNum: currBw,
+                colorCounterNum: currColor,
+                prevBwCounter,
+                prevColorCounter,
+                bwUsageNum: bwUsage,
+                colorUsageNum: colorUsage,
+                totalUsageNum: bwUsage + colorUsage,
+                isBaseline,
+                deviceName: dev ? (dev.name || dev.model || '복사기') : '복사기',
+                deviceModel: dev ? (dev.model || '') : '',
+                deviceSerial: dev ? (dev.serial || '') : ''
+            });
+        });
+    });
+
+    enriched.sort((a, b) => {
+        const ta = a.dateStr ? new Date(a.dateStr).getTime() : 0;
+        const tb = b.dateStr ? new Date(b.dateStr).getTime() : 0;
+        if (ta !== tb) return ta - tb;
+        return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+
+    return { devices, deviceMap, allRecords: enriched };
+}
+
+function buildCustomerHistoryDataset(customer) {
+    const { devices, deviceMap, allRecords } = computeCustomerEnrichedRecords(customer);
+
+    // Filter by selected device
+    const selectedDevId = historyState.deviceId || 'all';
+    const deviceRecords = selectedDevId === 'all'
+        ? allRecords
+        : allRecords.filter(r => String(r.resolvedDeviceId) === String(selectedDevId));
+
+    // Filter by selected period (startMonth ~ endMonth)
+    const startM = historyState.startMonth || '';
+    const endM = historyState.endMonth || '';
+    const filteredRecords = deviceRecords.filter(r => {
+        if (!r.month || r.month.length < 7) return false;
+        if (startM && r.month < startM) return false;
+        if (endM && r.month > endM) return false;
+        return true;
+    });
+
+    // Determine active devices scope for contract & cumulative counter sum
+    const targetDevices = selectedDevId === 'all'
+        ? devices
+        : devices.filter(d => String(d.id) === String(selectedDevId));
+
+    let contractBw = 0;
+    let contractColor = 0;
+    let totalBaseRent = 0;
+    targetDevices.forEach(d => {
+        contractBw += Number(d.contractBw) || 0;
+        contractColor += Number(d.contractColor) || 0;
+        totalBaseRent += Number(d.price) || 0;
+    });
+    const contractTotal = contractBw + contractColor;
+
+    // Aggregate filtered records by month (YYYY-MM)
+    const monthMap = {};
+    filteredRecords.forEach(r => {
+        if (!monthMap[r.month]) {
+            monthMap[r.month] = {
+                month: r.month,
+                bwUsage: 0,
+                colorUsage: 0,
+                totalUsage: 0,
+                latestDate: r.dateStr,
+                records: [],
+                notes: [],
+                parts: [],
+                isBaselineOnly: true
+            };
+        }
+        const m = monthMap[r.month];
+        m.bwUsage += r.bwUsageNum;
+        m.colorUsage += r.colorUsageNum;
+        m.totalUsage += r.totalUsageNum;
+        if (r.dateStr > m.latestDate) m.latestDate = r.dateStr;
+        if (!r.isBaseline || r.totalUsageNum > 0) m.isBaselineOnly = false;
+        m.records.push(r);
+        if (r.notes && String(r.notes).trim()) {
+            m.notes.push(String(r.notes).trim());
+        }
+        if (r.parts && Array.isArray(r.parts)) {
+            r.parts.forEach(p => {
+                m.parts.push({ name: p.name || '부품', quantity: Number(p.quantity) || 1 });
+            });
+        }
+    });
+
+    const sortedMonths = Object.keys(monthMap).sort();
+
+    // Compute cumulative counters as of each month (carrying forward latest reading per device)
+    const monthlySeries = sortedMonths.map((ym, idx) => {
+        const entry = monthMap[ym];
+        let cumBwCounter = 0;
+        let cumColorCounter = 0;
+        targetDevices.forEach(dev => {
+            const devIdStr = String(dev.id);
+            const upToMonth = deviceRecords.filter(r => String(r.resolvedDeviceId) === devIdStr && r.month <= ym);
+            if (upToMonth.length > 0) {
+                const latest = upToMonth[upToMonth.length - 1];
+                cumBwCounter += latest.bwCounterNum;
+                cumColorCounter += latest.colorCounterNum;
+            }
+        });
+
+        let momDiff = null;
+        let momPct = null;
+        if (idx > 0) {
+            const prevEntry = monthMap[sortedMonths[idx - 1]];
+            if (prevEntry && !prevEntry.isBaselineOnly) {
+                momDiff = entry.totalUsage - prevEntry.totalUsage;
+                momPct = prevEntry.totalUsage > 0 ? (momDiff / prevEntry.totalUsage) * 100 : null;
+            }
+        }
+
+        const isBwOver = contractBw > 0 && entry.bwUsage > contractBw;
+        const isColorOver = contractColor > 0 && entry.colorUsage > contractColor;
+
+        return {
+            ...entry,
+            bwCounter: cumBwCounter,
+            colorCounter: cumColorCounter,
+            momDiff,
+            momPct,
+            isBwOver,
+            isColorOver,
+            isOverContract: isBwOver || isColorOver
+        };
+    });
+
+    // Summary KPIs
+    let totalBw = 0;
+    let totalColor = 0;
+    let totalPartsQty = 0;
+    monthlySeries.forEach(m => {
+        totalBw += m.bwUsage;
+        totalColor += m.colorUsage;
+        m.parts.forEach(p => { totalPartsQty += (Number(p.quantity) || 1); });
+    });
+    const totalUsage = totalBw + totalColor;
+
+    // Exclude initial-baseline-only 0-usage months from average & peak/min if active months exist
+    const nonBaselineMonths = monthlySeries.filter(m => !m.isBaselineOnly);
+    const activeMonths = nonBaselineMonths.length > 0 ? nonBaselineMonths : monthlySeries;
+    const avgMonthCount = activeMonths.length;
+
+    const avgBw = avgMonthCount > 0 ? Math.round(totalBw / avgMonthCount) : 0;
+    const avgColor = avgMonthCount > 0 ? Math.round(totalColor / avgMonthCount) : 0;
+    const avgTotal = avgMonthCount > 0 ? Math.round(totalUsage / avgMonthCount) : 0;
+
+    let peakMonth = null;
+    let minMonth = null;
+    activeMonths.forEach(m => {
+        if (!peakMonth || m.totalUsage > peakMonth.totalUsage) peakMonth = m;
+        if (!minMonth || m.totalUsage < minMonth.totalUsage) minMonth = m;
+    });
+
+    // Latest cumulative counters across target devices (all-time latest or period latest)
+    let latestCounterBw = 0;
+    let latestCounterColor = 0;
+    let latestCounterDate = '';
+    targetDevices.forEach(dev => {
+        const devIdStr = String(dev.id);
+        const recs = filteredRecords.filter(r => String(r.resolvedDeviceId) === devIdStr);
+        const pool = recs.length > 0 ? recs : deviceRecords.filter(r => String(r.resolvedDeviceId) === devIdStr);
+        if (pool.length > 0) {
+            const last = pool[pool.length - 1];
+            latestCounterBw += last.bwCounterNum;
+            latestCounterColor += last.colorCounterNum;
+            if (!latestCounterDate || last.dateStr > latestCounterDate) latestCounterDate = last.dateStr;
+        }
+    });
+
+    // Recent trend (latest active month vs previous active month)
+    let latestMoM = null;
+    if (activeMonths.length >= 2) {
+        const lastM = activeMonths[activeMonths.length - 1];
+        const prevM = activeMonths[activeMonths.length - 2];
+        const diff = lastM.totalUsage - prevM.totalUsage;
+        const pct = prevM.totalUsage > 0 ? (diff / prevM.totalUsage) * 100 : null;
+        latestMoM = { lastMonth: lastM.month, prevMonth: prevM.month, diff, pct, lastTotal: lastM.totalUsage };
+    } else if (activeMonths.length === 1) {
+        latestMoM = { lastMonth: activeMonths[0].month, prevMonth: null, diff: null, pct: null, lastTotal: activeMonths[0].totalUsage };
+    }
+
+    // Overrun month count
+    const overrunMonths = activeMonths.filter(m => m.isOverContract).length;
+
+    // Device-level breakdown in period
+    const deviceBreakdown = devices.map(dev => {
+        const devIdStr = String(dev.id);
+        const recs = filteredRecords.filter(r => String(r.resolvedDeviceId) === devIdStr);
+        let dBw = 0;
+        let dColor = 0;
+        recs.forEach(r => {
+            dBw += r.bwUsageNum;
+            dColor += r.colorUsageNum;
+        });
+        return {
+            id: devIdStr,
+            name: dev.name || dev.model || '복사기',
+            model: dev.model || '',
+            serial: dev.serial || '',
+            bw: dBw,
+            color: dColor,
+            total: dBw + dColor,
+            records: recs.length
+        };
+    }).sort((a, b) => b.total - a.total);
+
+    return {
+        customer,
+        devices,
+        targetDevices,
+        deviceMap,
+        allDeviceRecordCount: deviceRecords.length,
+        filteredRecords,
+        monthlySeries,
+        activeMonths,
+        avgMonthCount,
+        excludedBaselineCount: monthlySeries.length - nonBaselineMonths.length,
+        totalBw,
+        totalColor,
+        totalUsage,
+        avgBw,
+        avgColor,
+        avgTotal,
+        peakMonth,
+        minMonth,
+        latestMoM,
+        latestCounterBw,
+        latestCounterColor,
+        latestCounterDate,
+        totalPartsQty,
+        contractBw,
+        contractColor,
+        contractTotal,
+        totalBaseRent,
+        overrunMonths,
+        deviceBreakdown
+    };
+}
+
+function renderCustomerHistoryContent() {
+    const emptyState = document.getElementById('historyEmptyState');
+    const emptyTitle = document.getElementById('historyEmptyTitle');
+    const emptyDesc = document.getElementById('historyEmptyDesc');
+    const contentEl = document.getElementById('historyContentContainer');
+    const devSelect = document.getElementById('historyDeviceFilter');
+
+    const customer = state.customers.find(c => String(c.id) === String(historyState.customerId));
+
+    if (!customer) {
+        if (devSelect) devSelect.style.display = 'none';
+        if (contentEl) contentEl.style.display = 'none';
+        if (emptyState) emptyState.style.display = 'flex';
+        if (emptyTitle) emptyTitle.textContent = state.customers.length === 0 ? '등록된 고객사가 없습니다' : '조회할 고객사를 선택해 주세요';
+        if (emptyDesc) emptyDesc.textContent = state.customers.length === 0
+            ? '먼저 [고객사 관리]에서 고객사를 등록하고 매월 카운터를 입력하면 사용량 추이와 그래프가 자동으로 생성됩니다.'
+            : '상단 드롭다운에서 고객사를 선택하면 월별 카운터 추이, 기간별 총 사용량, 평균 사용량을 확인할 수 있습니다.';
+        destroyHistoryCharts();
+        return;
+    }
+
+    // Populate device filter if customer has multiple devices
+    const devices = (customer.devices && customer.devices.length > 0) ? customer.devices : [];
+    if (devSelect) {
+        if (devices.length > 1) {
+            devSelect.style.display = 'block';
+            devSelect.innerHTML = '';
+            const allOpt = document.createElement('option');
+            allOpt.value = 'all';
+            allOpt.textContent = `전체 기기 합산 (${devices.length}대)`;
+            devSelect.appendChild(allOpt);
+            devices.forEach(d => {
+                const opt = document.createElement('option');
+                opt.value = String(d.id);
+                const label = d.model ? `${d.name || '복사기'} (${d.model})` : (d.name || '복사기');
+                opt.textContent = label;
+                devSelect.appendChild(opt);
+            });
+            const validDev = historyState.deviceId === 'all' || devices.some(d => String(d.id) === String(historyState.deviceId));
+            if (!validDev) historyState.deviceId = 'all';
+            devSelect.value = historyState.deviceId;
+        } else {
+            devSelect.style.display = 'none';
+            historyState.deviceId = 'all';
+        }
+    }
+
+    if (emptyState) emptyState.style.display = 'none';
+    if (contentEl) contentEl.style.display = 'block';
+
+    const data = buildCustomerHistoryDataset(customer);
+
+    renderHistoryBanner(data);
+    renderHistoryKpis(data);
+    renderHistoryTrendChart(data);
+    renderHistoryRatioChart(data);
+    renderHistoryBreakdowns(data);
+    renderHistoryMonthlyTable(data);
+    renderHistoryRecordsTable(data);
+}
+
+function getPeriodBadgeLabel() {
+    const presetLabels = {
+        '3m': '최근 3개월',
+        '6m': '최근 6개월',
+        '12m': '최근 1년',
+        'thisYear': `${getLocalDateString().substring(0, 4)}년 올해`,
+        'all': '전체 기간'
+    };
+    if (historyState.preset === 'all') return '전체 기간';
+    const rangeStr = (historyState.startMonth || historyState.endMonth)
+        ? `${historyState.startMonth || '시작'} ~ ${historyState.endMonth || '현재'}`
+        : '전체 기간';
+    return presetLabels[historyState.preset]
+        ? `${presetLabels[historyState.preset]} (${rangeStr})`
+        : `기간 지정 (${rangeStr})`;
+}
+
+function renderHistoryBanner(data) {
+    const { customer, targetDevices, contractBw, contractColor, totalBaseRent } = data;
+    const nameEl = document.getElementById('histCustName');
+    const periodBadge = document.getElementById('histPeriodBadge');
+    const devBadge = document.getElementById('histDeviceCountBadge');
+    const metaEl = document.getElementById('histCustMeta');
+    const detailBtn = document.getElementById('histOpenDetailBtn');
+
+    if (nameEl) nameEl.textContent = customer.name || '-';
+    if (periodBadge) periodBadge.textContent = getPeriodBadgeLabel();
+    if (devBadge) {
+        devBadge.textContent = historyState.deviceId === 'all'
+            ? `기기 ${targetDevices.length}대`
+            : (targetDevices[0] ? (targetDevices[0].name || '단일 기기') : '1대');
+    }
+
+    const modelsSummary = targetDevices.map(d => d.model || d.name || '미지정').join(', ');
+    const metaParts = [];
+    metaParts.push(`<span><i class="fa-solid fa-print" style="color:var(--primary);"></i> ${escapeHistoryHtml(modelsSummary || '-')}</span>`);
+    if (contractBw > 0 || contractColor > 0) {
+        metaParts.push(`<span><i class="fa-solid fa-file-contract" style="color:#c084fc;"></i> 월 계약: 흑백 ${contractBw.toLocaleString()}매 / 컬러 ${contractColor.toLocaleString()}매</span>`);
+    }
+    if (totalBaseRent > 0) {
+        metaParts.push(`<span><i class="fa-solid fa-won-sign" style="color:#34d399;"></i> 기본료 ${totalBaseRent.toLocaleString()}원</span>`);
+    }
+    if (customer.contact) {
+        metaParts.push(`<span><i class="fa-solid fa-phone" style="color:var(--text-muted);"></i> ${escapeHistoryHtml(customer.contact)}</span>`);
+    }
+    if (customer.location) {
+        metaParts.push(`<span><i class="fa-solid fa-location-dot" style="color:var(--text-muted);"></i> ${escapeHistoryHtml(customer.location)}</span>`);
+    }
+    if (metaEl) metaEl.innerHTML = metaParts.join('');
+
+    if (detailBtn) {
+        detailBtn.onclick = () => openDetailModal(customer.id);
+    }
+}
+
+function renderHistoryKpis(data) {
+    const bwPct = data.totalUsage > 0 ? ((data.totalBw / data.totalUsage) * 100).toFixed(1) : '0.0';
+    const colorPct = data.totalUsage > 0 ? ((data.totalColor / data.totalUsage) * 100).toFixed(1) : '0.0';
+
+    // 1. Period Total Usage
+    const totalEl = document.getElementById('histTotalUsageVal');
+    const totalSubEl = document.getElementById('histTotalUsageSub');
+    if (totalEl) totalEl.textContent = `${data.totalUsage.toLocaleString()} 매`;
+    if (totalSubEl) {
+        totalSubEl.innerHTML = `<span style="color:#60a5fa;">흑백 ${data.totalBw.toLocaleString()} (${bwPct}%)</span> · <span style="color:#c084fc;">컬러 ${data.totalColor.toLocaleString()} (${colorPct}%)</span>`;
+    }
+
+    // 2. Monthly Average Usage
+    const avgEl = document.getElementById('histAvgUsageVal');
+    const avgSubEl = document.getElementById('histAvgUsageSub');
+    if (avgEl) avgEl.textContent = data.avgMonthCount > 0 ? `${data.avgTotal.toLocaleString()} 매` : '-';
+    if (avgSubEl) {
+        if (data.avgMonthCount > 0) {
+            const baseNote = data.excludedBaselineCount > 0 ? `기준월 제외 ${data.avgMonthCount}개월` : `${data.avgMonthCount}개월 평균`;
+            avgSubEl.innerHTML = `${baseNote} · 흑백 ${data.avgBw.toLocaleString()} / 컬러 ${data.avgColor.toLocaleString()}`;
+        } else {
+            avgSubEl.textContent = '기간 내 사용 기록 없음';
+        }
+    }
+
+    // 3. Recent Month Trend (MoM)
+    const trendEl = document.getElementById('histTrendVal');
+    const trendSubEl = document.getElementById('histTrendSub');
+    if (trendEl && trendSubEl) {
+        if (data.latestMoM && data.latestMoM.diff !== null) {
+            const sign = data.latestMoM.diff > 0 ? '+' : '';
+            const pctStr = data.latestMoM.pct !== null ? `${sign}${data.latestMoM.pct.toFixed(1)}%` : `${sign}${data.latestMoM.diff.toLocaleString()}매`;
+            trendEl.textContent = pctStr;
+            trendEl.style.color = data.latestMoM.diff > 0 ? '#fbbf24' : (data.latestMoM.diff < 0 ? '#34d399' : 'var(--text-primary)');
+            trendSubEl.textContent = `${formatYearMonthShort(data.latestMoM.lastMonth)} (${sign}${data.latestMoM.diff.toLocaleString()}매 vs 전월)`;
+        } else if (data.latestMoM) {
+            trendEl.textContent = `${data.latestMoM.lastTotal.toLocaleString()} 매`;
+            trendEl.style.color = 'var(--text-primary)';
+            trendSubEl.textContent = `${formatYearMonthShort(data.latestMoM.lastMonth)} 단일 기록`;
+        } else {
+            trendEl.textContent = '-';
+            trendEl.style.color = 'var(--text-primary)';
+            trendSubEl.textContent = '비교 가능한 전월 기록 없음';
+        }
+    }
+
+    // 4. Contract Utilization Rate
+    const rateEl = document.getElementById('histContractRateVal');
+    const rateSubEl = document.getElementById('histContractRateSub');
+    if (rateEl && rateSubEl) {
+        if (data.contractTotal > 0 && data.avgMonthCount > 0) {
+            const rate = (data.avgTotal / data.contractTotal) * 100;
+            rateEl.textContent = `${rate.toFixed(1)}%`;
+            rateEl.style.color = rate > 100 ? '#f87171' : (rate >= 80 ? '#fbbf24' : '#34d399');
+            rateSubEl.textContent = `계약 ${data.contractTotal.toLocaleString()}매/월 · 초과 ${data.overrunMonths}/${data.avgMonthCount}개월`;
+        } else if (data.contractTotal === 0) {
+            rateEl.textContent = '미설정';
+            rateEl.style.color = 'var(--text-secondary)';
+            rateSubEl.textContent = '고객 정보에 기본 계약 매수 없음';
+        } else {
+            rateEl.textContent = '-';
+            rateEl.style.color = 'var(--text-primary)';
+            rateSubEl.textContent = `월 계약 ${data.contractTotal.toLocaleString()}매`;
+        }
+    }
+
+    // Secondary Insights Strip
+    const peakEl = document.getElementById('histPeakMonthVal');
+    const minEl = document.getElementById('histMinMonthVal');
+    const latestCounterEl = document.getElementById('histLatestCounterVal');
+    const partsEl = document.getElementById('histPartsCountVal');
+
+    if (peakEl) {
+        peakEl.textContent = data.peakMonth
+            ? `${formatYearMonthShort(data.peakMonth.month)} · ${data.peakMonth.totalUsage.toLocaleString()}매`
+            : '-';
+    }
+    if (minEl) {
+        minEl.textContent = data.minMonth
+            ? `${formatYearMonthShort(data.minMonth.month)} · ${data.minMonth.totalUsage.toLocaleString()}매`
+            : '-';
+    }
+    if (latestCounterEl) {
+        if (data.latestCounterDate) {
+            latestCounterEl.innerHTML = `흑백 ${data.latestCounterBw.toLocaleString()} / 컬러 ${data.latestCounterColor.toLocaleString()} <span style="font-size:0.74rem; color:var(--text-muted); font-weight:400;">(${data.latestCounterDate})</span>`;
+        } else {
+            latestCounterEl.textContent = '기록 없음';
+        }
+    }
+    if (partsEl) {
+        partsEl.textContent = `${data.totalPartsQty.toLocaleString()}개 (점검 ${data.filteredRecords.length}회)`;
+    }
+}
+
+function destroyHistoryCharts() {
+    if (historyTrendChart) {
+        historyTrendChart.destroy();
+        historyTrendChart = null;
+    }
+    if (historyRatioChart) {
+        historyRatioChart.destroy();
+        historyRatioChart = null;
+    }
+}
+
+function renderHistoryTrendChart(data) {
+    const canvas = document.getElementById('historyTrendChart');
+    if (!canvas) return;
+
+    if (historyTrendChart) {
+        historyTrendChart.destroy();
+        historyTrendChart = null;
+    }
+
+    const subtitleEl = document.getElementById('histChartSubtitle');
+    const contractToggleWrap = document.getElementById('histContractLineToggleWrap');
+
+    const series = data.monthlySeries;
+    const labels = series.map(m => formatYearMonthShort(m.month));
+    const bwValues = series.map(m => m.bwUsage);
+    const colorValues = series.map(m => m.colorUsage);
+    const totalValues = series.map(m => m.totalUsage);
+    const avgLineValues = series.map(() => data.avgTotal);
+    const contractLineValues = series.map(() => data.contractTotal);
+
+    const mode = historyState.chartMode || 'bar-trend';
+    if (contractToggleWrap) {
+        contractToggleWrap.style.display = (mode !== 'counter' && data.contractTotal > 0) ? 'inline-flex' : 'none';
+    }
+
+    let chartType = 'bar';
+    let datasets = [];
+    let stackedAxes = false;
+
+    if (mode === 'bar-trend') {
+        if (subtitleEl) subtitleEl.textContent = '월별 흑백·컬러 누적 막대 + 월 평균선 및 계약 기준선';
+        chartType = 'bar';
+        stackedAxes = true;
+        datasets = [
+            {
+                type: 'bar',
+                label: '흑백 사용량',
+                data: bwValues,
+                backgroundColor: 'rgba(59, 130, 246, 0.78)',
+                borderColor: '#60a5fa',
+                borderWidth: 1,
+                borderRadius: 4,
+                stack: 'usage',
+                order: 3
+            },
+            {
+                type: 'bar',
+                label: '컬러 사용량',
+                data: colorValues,
+                backgroundColor: 'rgba(192, 132, 252, 0.8)',
+                borderColor: '#c084fc',
+                borderWidth: 1,
+                borderRadius: 4,
+                stack: 'usage',
+                order: 2
+            }
+        ];
+        if (series.length > 0 && data.avgTotal > 0) {
+            datasets.push({
+                type: 'line',
+                label: `월 평균 (${data.avgTotal.toLocaleString()}매)`,
+                data: avgLineValues,
+                borderColor: '#34d399',
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                borderDash: [6, 4],
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0,
+                stack: 'ref-avg',
+                order: 1
+            });
+        }
+        if (historyState.showContractLine && data.contractTotal > 0 && series.length > 0) {
+            datasets.push({
+                type: 'line',
+                label: `계약 기준 (${data.contractTotal.toLocaleString()}매)`,
+                data: contractLineValues,
+                borderColor: '#f59e0b',
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                borderDash: [4, 4],
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0,
+                stack: 'ref-contract',
+                order: 0
+            });
+        }
+    } else if (mode === 'line') {
+        if (subtitleEl) subtitleEl.textContent = '월별 총 사용량·흑백·컬러 추이 곡선';
+        chartType = 'line';
+        datasets = [
+            {
+                label: '총 사용량',
+                data: totalValues,
+                borderColor: '#38bdf8',
+                backgroundColor: 'rgba(14, 165, 233, 0.14)',
+                fill: true,
+                borderWidth: 2.5,
+                tension: 0.3,
+                pointRadius: 4,
+                pointHoverRadius: 6,
+                pointBackgroundColor: '#38bdf8'
+            },
+            {
+                label: '흑백 사용량',
+                data: bwValues,
+                borderColor: '#60a5fa',
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 3,
+                pointHoverRadius: 5
+            },
+            {
+                label: '컬러 사용량',
+                data: colorValues,
+                borderColor: '#c084fc',
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                tension: 0.3,
+                pointRadius: 3,
+                pointHoverRadius: 5
+            }
+        ];
+        if (historyState.showContractLine && data.contractTotal > 0 && series.length > 0) {
+            datasets.push({
+                label: `계약 기준 (${data.contractTotal.toLocaleString()}매)`,
+                data: contractLineValues,
+                borderColor: '#f59e0b',
+                backgroundColor: 'transparent',
+                borderWidth: 2,
+                borderDash: [5, 5],
+                pointRadius: 0,
+                tension: 0
+            });
+        }
+    } else {
+        if (subtitleEl) subtitleEl.textContent = '기기 계량기 기준 누적 카운터 추이 (검침 이력 확인용)';
+        chartType = 'line';
+        datasets = [
+            {
+                label: '흑백 누적 카운터',
+                data: series.map(m => m.bwCounter),
+                borderColor: '#60a5fa',
+                backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                fill: true,
+                borderWidth: 2.5,
+                tension: 0.25,
+                pointRadius: 4,
+                pointHoverRadius: 6
+            },
+            {
+                label: '컬러 누적 카운터',
+                data: series.map(m => m.colorCounter),
+                borderColor: '#c084fc',
+                backgroundColor: 'rgba(192, 132, 252, 0.12)',
+                fill: true,
+                borderWidth: 2.5,
+                tension: 0.25,
+                pointRadius: 4,
+                pointHoverRadius: 6
+            }
+        ];
+    }
+
+    historyTrendChart = new Chart(canvas, {
+        type: chartType,
+        data: {
+            labels: labels.length > 0 ? labels : ['데이터 없음'],
+            datasets: labels.length > 0 ? datasets : [{
+                label: '사용량',
+                data: [0],
+                backgroundColor: 'rgba(148, 163, 184, 0.25)'
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: {
+                mode: 'index',
+                intersect: false
+            },
+            plugins: {
+                legend: {
+                    position: 'top',
+                    labels: {
+                        color: '#cbd5e1',
+                        usePointStyle: true,
+                        padding: 14,
+                        font: { family: 'Inter, Noto Sans KR', size: 12 }
+                    }
+                },
+                tooltip: {
+                    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+                    titleColor: '#f8fafc',
+                    bodyColor: '#e2e8f0',
+                    borderColor: 'rgba(14, 165, 233, 0.4)',
+                    borderWidth: 1,
+                    padding: 12,
+                    callbacks: {
+                        label: function(ctx) {
+                            const val = Number(ctx.raw) || 0;
+                            return ` ${ctx.dataset.label}: ${val.toLocaleString()} 매`;
+                        },
+                        afterBody: function(items) {
+                            if (!items || items.length === 0 || series.length === 0) return '';
+                            const idx = items[0].dataIndex;
+                            const m = series[idx];
+                            if (!m) return '';
+                            const lines = [];
+                            if (mode !== 'counter') {
+                                lines.push(` ──────────`);
+                                lines.push(` 월 총 사용량: ${m.totalUsage.toLocaleString()} 매`);
+                                if (m.momDiff !== null) {
+                                    const s = m.momDiff > 0 ? '+' : '';
+                                    const p = m.momPct !== null ? ` (${s}${m.momPct.toFixed(1)}%)` : '';
+                                    lines.push(` 전월 대비: ${s}${m.momDiff.toLocaleString()} 매${p}`);
+                                }
+                                if (m.isBaselineOnly) {
+                                    lines.push(` * 최초 기준 카운터 등록월`);
+                                }
+                            } else {
+                                lines.push(` ──────────`);
+                                lines.push(` 해당 월 사용량: 흑백 +${m.bwUsage.toLocaleString()} / 컬러 +${m.colorUsage.toLocaleString()}`);
+                            }
+                            return lines;
+                        }
+                    }
+                }
+            },
+            scales: {
+                x: {
+                    stacked: stackedAxes,
+                    grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                    ticks: {
+                        color: '#94a3b8',
+                        font: { family: 'Inter, Noto Sans KR', size: 11 }
+                    }
+                },
+                y: {
+                    stacked: stackedAxes,
+                    beginAtZero: mode !== 'counter',
+                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                    ticks: {
+                        color: '#94a3b8',
+                        font: { family: 'Inter, Noto Sans KR', size: 11 },
+                        callback: function(val) {
+                            if (val >= 10000) return (val / 10000).toLocaleString() + '만';
+                            return Number(val).toLocaleString();
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+function renderHistoryRatioChart(data) {
+    const canvas = document.getElementById('historyRatioChart');
+    if (!canvas) return;
+
+    if (historyRatioChart) {
+        historyRatioChart.destroy();
+        historyRatioChart = null;
+    }
+
+    const totalLabel = document.getElementById('histRatioTotalLabel');
+    if (totalLabel) {
+        totalLabel.textContent = `총 ${data.totalUsage.toLocaleString()}매`;
+    }
+
+    const hasUsage = data.totalUsage > 0;
+
+    historyRatioChart = new Chart(canvas, {
+        type: 'doughnut',
+        data: {
+            labels: hasUsage ? ['흑백(BW)', '컬러(Color)'] : ['사용 데이터 없음'],
+            datasets: [{
+                data: hasUsage ? [data.totalBw, data.totalColor] : [1],
+                backgroundColor: hasUsage
+                    ? ['rgba(59, 130, 246, 0.85)', 'rgba(192, 132, 252, 0.85)']
+                    : ['rgba(148, 163, 184, 0.2)'],
+                borderColor: hasUsage ? ['#3b82f6', '#a855f7'] : ['rgba(148, 163, 184, 0.3)'],
+                borderWidth: 2
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '62%',
+            plugins: {
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: '#cbd5e1',
+                        padding: 14,
+                        font: { family: 'Inter, Noto Sans KR', size: 12 }
+                    }
+                },
+                tooltip: {
+                    enabled: hasUsage,
+                    callbacks: {
+                        label: function(ctx) {
+                            const val = Number(ctx.raw) || 0;
+                            const pct = data.totalUsage > 0 ? ((val / data.totalUsage) * 100).toFixed(1) : '0.0';
+                            return ` ${ctx.label}: ${val.toLocaleString()} 매 (${pct}%)`;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+function renderHistoryBreakdowns(data) {
+    const contractEl = document.getElementById('histContractBreakdown');
+    const devWrap = document.getElementById('histDeviceBreakdownWrap');
+    const devEl = document.getElementById('histDeviceBreakdown');
+
+    if (contractEl) {
+        if (data.contractBw === 0 && data.contractColor === 0) {
+            contractEl.innerHTML = `
+                <div style="text-align:center; padding: 1.5rem 0.5rem; color: var(--text-muted); font-size: 0.86rem;">
+                    <i class="fa-solid fa-circle-info" style="color: var(--primary); margin-bottom: 0.4rem; font-size: 1.2rem; display:block;"></i>
+                    등록된 기본 계약 매수가 없습니다.<br>
+                    <span style="font-size:0.78rem;">고객사 정보에서 흑백·컬러 계약 매수를 입력하면 초과율 분석이 표시됩니다.</span>
+                </div>
+            `;
+        } else {
+            const makeBarHtml = (label, avgVal, contractVal, colorGrad, accentHex) => {
+                const pct = contractVal > 0 ? (avgVal / contractVal) * 100 : (avgVal > 0 ? 100 : 0);
+                const widthPct = Math.min(100, Math.round(pct));
+                const diff = avgVal - contractVal;
+                const isOver = contractVal > 0 && diff > 0;
+                const statusBadge = contractVal > 0
+                    ? (isOver
+                        ? `<span class="hist-over-badge">평균 +${diff.toLocaleString()}매 초과</span>`
+                        : `<span style="font-size:0.74rem; color:#34d399; margin-left:0.35rem;">여유 ${Math.abs(diff).toLocaleString()}매</span>`)
+                    : `<span style="font-size:0.74rem; color:var(--text-muted); margin-left:0.35rem;">계약 없음</span>`;
+
+                return `
+                    <div class="history-bar-item">
+                        <div class="history-bar-top">
+                            <span style="font-weight:600; color:var(--text-primary);">${label}${statusBadge}</span>
+                            <span style="font-weight:700; color:${isOver ? '#f87171' : accentHex};">${contractVal > 0 ? pct.toFixed(1) + '%' : '-'}</span>
+                        </div>
+                        <div class="history-bar-track">
+                            <div class="history-bar-fill" style="width:${widthPct}%; background:${isOver ? 'linear-gradient(90deg, #f59e0b, #ef4444)' : colorGrad};"></div>
+                        </div>
+                        <div class="history-bar-sub">
+                            <span>월 평균: <strong>${avgVal.toLocaleString()}매</strong></span>
+                            <span>기본 계약: ${contractVal.toLocaleString()}매/월</span>
+                        </div>
+                    </div>
+                `;
+            };
+
+            contractEl.innerHTML = [
+                makeBarHtml('흑백(BW)', data.avgBw, data.contractBw, 'linear-gradient(90deg, #2563eb, #60a5fa)', '#60a5fa'),
+                makeBarHtml('컬러(Color)', data.avgColor, data.contractColor, 'linear-gradient(90deg, #9333ea, #c084fc)', '#c084fc'),
+                makeBarHtml('전체 합계', data.avgTotal, data.contractTotal, 'linear-gradient(90deg, #059669, #34d399)', '#34d399')
+            ].join('');
+        }
+    }
+
+    // Device breakdown when customer has multiple devices and viewing 'all'
+    if (devWrap && devEl) {
+        if (data.devices.length > 1 && historyState.deviceId === 'all') {
+            devWrap.style.display = 'block';
+            const sumAll = data.totalUsage || 1;
+            devEl.innerHTML = data.deviceBreakdown.map(d => {
+                const pct = data.totalUsage > 0 ? ((d.total / sumAll) * 100).toFixed(1) : '0.0';
+                const label = d.model ? `${d.name} (${d.model})` : d.name;
+                return `
+                    <div class="history-bar-item">
+                        <div class="history-bar-top">
+                            <span style="font-weight:500; color:var(--text-primary);">${escapeHistoryHtml(label)}</span>
+                            <span style="font-weight:600; color:var(--primary);">${d.total.toLocaleString()}매 (${pct}%)</span>
+                        </div>
+                        <div class="history-bar-track" style="height:6px;">
+                            <div class="history-bar-fill" style="width:${pct}%; background:var(--primary-gradient);"></div>
+                        </div>
+                        <div class="history-bar-sub">
+                            <span>흑백 ${d.bw.toLocaleString()}매 · 컬러 ${d.color.toLocaleString()}매</span>
+                            <span>기록 ${d.records}건</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        } else {
+            devWrap.style.display = 'none';
+        }
+    }
+}
+
+function renderHistoryMonthlyTable(data) {
+    const tbody = document.getElementById('histMonthlyTbody');
+    const tfoot = document.getElementById('histMonthlyTfoot');
+    if (!tbody || !tfoot) return;
+
+    tbody.innerHTML = '';
+    tfoot.innerHTML = '';
+
+    if (data.monthlySeries.length === 0) {
+        const hasOtherRecords = data.allDeviceRecordCount > 0;
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="9" style="text-align:center; padding: 2.5rem 1rem; color: var(--text-muted);">
+                    <div style="margin-bottom: 0.75rem;">
+                        ${hasOtherRecords
+                            ? `선택한 기간 내에 등록된 점검 카운터가 없습니다. (전체 기간 기록: ${data.allDeviceRecordCount}건)`
+                            : '이 업체에 등록된 점검 카운터 기록이 아직 없습니다.'}
+                    </div>
+                    ${hasOtherRecords
+                        ? `<button type="button" class="btn btn-secondary" onclick="setHistoryPresetAll()" style="padding:0.45rem 0.9rem; font-size:0.84rem;"><i class="fa-solid fa-calendar"></i> 전체 기간으로 보기</button>`
+                        : `<button type="button" class="btn btn-primary" onclick="openInspectionForHistoryCustomer()" style="padding:0.45rem 0.9rem; font-size:0.84rem;"><i class="fa-solid fa-plus"></i> 첫 점검 카운터 등록</button>`}
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    const maxMonthTotal = Math.max(...data.monthlySeries.map(m => m.totalUsage), 1);
+    const displayRows = historyState.sortDesc ? [...data.monthlySeries].reverse() : [...data.monthlySeries];
+
+    displayRows.forEach(m => {
+        const barPct = Math.round((m.totalUsage / maxMonthTotal) * 100);
+        let momHtml = '<span class="hist-mom-badge hist-mom-flat">-</span>';
+        if (m.momDiff !== null) {
+            if (m.momDiff > 0) {
+                const pctText = m.momPct !== null ? `+${m.momPct.toFixed(1)}%` : `+${m.momDiff.toLocaleString()}`;
+                momHtml = `<span class="hist-mom-badge hist-mom-up" title="+${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-up"></i> ${pctText}</span>`;
+            } else if (m.momDiff < 0) {
+                const pctText = m.momPct !== null ? `${m.momPct.toFixed(1)}%` : `${m.momDiff.toLocaleString()}`;
+                momHtml = `<span class="hist-mom-badge hist-mom-down" title="${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-down"></i> ${pctText}</span>`;
+            } else {
+                momHtml = '<span class="hist-mom-badge hist-mom-flat">0.0%</span>';
+            }
+        }
+
+        const partsHtml = m.parts.length > 0
+            ? `<div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:${m.notes.length > 0 ? '0.25rem' : '0'};">${m.parts.map(p => `<span class="badge badge-info" style="font-size:0.7rem; padding:0.12rem 0.35rem;"><i class="fa-solid fa-wrench" style="font-size:0.62rem;"></i> ${escapeHistoryHtml(p.name)}×${p.quantity}</span>`).join('')}</div>`
+            : '';
+        const notesHtml = m.notes.length > 0
+            ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(m.notes.join(' / '))}</div>`
+            : '';
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td data-label="연월">
+                <strong>${formatYearMonthFull(m.month)}</strong>
+                ${m.isBaselineOnly ? '<span class="hist-baseline-badge">초기 기준</span>' : ''}
+            </td>
+            <td data-label="점검일">
+                <span style="font-size:0.84rem; color:var(--text-secondary);">${escapeHistoryHtml(m.latestDate)}</span>
+                ${m.records.length > 1 ? `<span class="badge badge-secondary" style="font-size:0.68rem; margin-left:0.25rem;">${m.records.length}건</span>` : ''}
+            </td>
+            <td data-label="흑백 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.bwCounter.toLocaleString()}</td>
+            <td data-label="흑백 사용량" style="text-align:right; font-weight:600; color:#60a5fa;">
+                +${m.bwUsage.toLocaleString()}
+                ${m.isBwOver ? '<span class="hist-over-badge">초과</span>' : ''}
+            </td>
+            <td data-label="컬러 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.colorCounter.toLocaleString()}</td>
+            <td data-label="컬러 사용량" style="text-align:right; font-weight:600; color:#c084fc;">
+                +${m.colorUsage.toLocaleString()}
+                ${m.isColorOver ? '<span class="hist-over-badge">초과</span>' : ''}
+            </td>
+            <td data-label="월 총 사용량" style="text-align:right;">
+                <div class="hist-mini-bar-cell">
+                    <strong style="color:var(--text-primary);">${m.totalUsage.toLocaleString()} 매</strong>
+                    <div class="hist-mini-bar-track"><div class="hist-mini-bar-fill" style="width:${barPct}%;"></div></div>
+                </div>
+            </td>
+            <td data-label="전월 대비" style="text-align:center;">${momHtml}</td>
+            <td data-label="메모 / 교체 부품">${notesHtml}${partsHtml || (notesHtml ? '' : '<span style="color:var(--text-muted);">-</span>')}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+
+    // Footer: Period Total & Monthly Average
+    const avgLabelSuffix = data.excludedBaselineCount > 0 ? ` (기준월 제외 ${data.avgMonthCount}개월)` : ` (${data.avgMonthCount}개월)`;
+    tfoot.innerHTML = `
+        <tr>
+            <td colspan="3">기간 합계 (${data.monthlySeries.length}개월 기록)</td>
+            <td style="text-align:right; color:#60a5fa;">${data.totalBw.toLocaleString()} 매</td>
+            <td></td>
+            <td style="text-align:right; color:#c084fc;">${data.totalColor.toLocaleString()} 매</td>
+            <td style="text-align:right; color:var(--primary); font-size:0.98rem;">${data.totalUsage.toLocaleString()} 매</td>
+            <td colspan="2" style="font-size:0.8rem; color:var(--text-secondary); font-weight:500;">점검 총 ${data.filteredRecords.length}회 · 교체부품 ${data.totalPartsQty}개</td>
+        </tr>
+        <tr class="avg-row">
+            <td colspan="3">월 평균 사용량${avgLabelSuffix}</td>
+            <td style="text-align:right; color:#60a5fa;">${data.avgBw.toLocaleString()} 매/월</td>
+            <td></td>
+            <td style="text-align:right; color:#c084fc;">${data.avgColor.toLocaleString()} 매/월</td>
+            <td style="text-align:right; color:#34d399; font-size:0.98rem;">${data.avgTotal.toLocaleString()} 매/월</td>
+            <td colspan="2" style="font-size:0.8rem; color:var(--text-secondary); font-weight:500;">
+                ${data.contractTotal > 0 ? `기본 계약 ${data.contractTotal.toLocaleString()}매 대비 ${(data.avgTotal / data.contractTotal * 100).toFixed(1)}%` : '기본 계약 매수 미설정'}
+            </td>
+        </tr>
+    `;
+}
+
+function renderHistoryRecordsTable(data) {
+    const tbody = document.getElementById('histRecordsTbody');
+    const countBadge = document.getElementById('histRecordCountBadge');
+    if (countBadge) countBadge.textContent = String(data.filteredRecords.length);
+    if (!tbody) return;
+
+    tbody.innerHTML = '';
+
+    if (data.filteredRecords.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:2rem; color:var(--text-muted);">선택한 기간에 해당하는 점검 기록이 없습니다.</td></tr>';
+        return;
+    }
+
+    const displayRecords = historyState.sortDesc ? [...data.filteredRecords].reverse() : [...data.filteredRecords];
+
+    displayRecords.forEach(rec => {
+        const devLabel = rec.deviceModel ? `${rec.deviceName} (${rec.deviceModel})` : rec.deviceName;
+        const partsHtml = (rec.parts && Array.isArray(rec.parts) && rec.parts.length > 0)
+            ? `<div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:${rec.notes ? '0.25rem' : '0'};">${rec.parts.map(p => `<span class="badge badge-info" style="font-size:0.7rem; padding:0.12rem 0.35rem;"><i class="fa-solid fa-wrench" style="font-size:0.62rem;"></i> ${escapeHistoryHtml(p.name)}×${p.quantity || 1}</span>`).join('')}</div>`
+            : '';
+        const notesHtml = rec.notes ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(rec.notes)}</div>` : '';
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td data-label="점검일">
+                <strong>${escapeHistoryHtml(rec.dateStr)}</strong>
+                ${rec.isBaseline ? '<span class="hist-baseline-badge">초기 기준</span>' : ''}
+            </td>
+            <td data-label="기기명" style="font-size:0.84rem; color:var(--text-secondary);">${escapeHistoryHtml(devLabel)}</td>
+            <td data-label="흑백 카운터" style="text-align:right; font-family:monospace;">${rec.bwCounterNum.toLocaleString()}</td>
+            <td data-label="흑백 사용량" style="text-align:right; font-weight:600; color:#60a5fa;">+${rec.bwUsageNum.toLocaleString()}</td>
+            <td data-label="컬러 카운터" style="text-align:right; font-family:monospace;">${rec.colorCounterNum.toLocaleString()}</td>
+            <td data-label="컬러 사용량" style="text-align:right; font-weight:600; color:#c084fc;">+${rec.colorUsageNum.toLocaleString()}</td>
+            <td data-label="합계 사용량" style="text-align:right; font-weight:700; color:var(--text-primary);">${rec.totalUsageNum.toLocaleString()} 매</td>
+            <td data-label="메모 / 교체 부품">${notesHtml}${partsHtml || (notesHtml ? '' : '<span style="color:var(--text-muted);">-</span>')}</td>
+            <td data-label="관리" style="text-align:center;">
+                <div style="display:flex; gap:0.25rem; justify-content:center;">
+                    <button type="button" class="btn-icon btn-secondary" style="padding:0.28rem 0.45rem; font-size:0.75rem;" onclick="editInspectionFromHistory('${rec.id}')" title="수정"><i class="fa-solid fa-pen-to-square" style="color:var(--warning);"></i></button>
+                    <button type="button" class="btn-icon btn-danger" style="padding:0.28rem 0.45rem; font-size:0.75rem;" onclick="deleteInspectionFromHistory('${rec.id}', '${rec.customerId}')" title="삭제"><i class="fa-solid fa-trash"></i></button>
+                </div>
+            </td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function exportCustomerHistoryCsv() {
+    try {
+        const customer = state.customers.find(c => String(c.id) === String(historyState.customerId));
+        if (!customer) {
+            showToast('내보낼 고객사를 먼저 선택해 주세요.', 'warning');
+            return;
+        }
+        const data = buildCustomerHistoryDataset(customer);
+        if (data.monthlySeries.length === 0) {
+            showToast('선택한 기간에 내보낼 카운트 기록이 없습니다.', 'warning');
+            return;
+        }
+
+        const safeCsvCell = (val) => `"${String(val === null || val === undefined ? '' : val).replace(/"/g, '""')}"`;
+
+        let csv = '\uFEFF';
+        csv += `고객사명,${safeCsvCell(customer.name)}\n`;
+        csv += `조회기간,${safeCsvCell(getPeriodBadgeLabel())}\n`;
+        csv += `기간 총 사용량,${data.totalUsage},흑백,${data.totalBw},컬러,${data.totalColor}\n`;
+        csv += `월 평균 사용량 (${data.avgMonthCount}개월),${data.avgTotal},흑백 평균,${data.avgBw},컬러 평균,${data.avgColor}\n\n`;
+        csv += '연월,최근점검일,흑백카운터,흑백사용량,컬러카운터,컬러사용량,월총사용량,전월대비증감,전월대비증감률(%),교체부품,메모\n';
+
+        data.monthlySeries.forEach(m => {
+            const partsStr = m.parts.map(p => `${p.name}x${p.quantity}`).join('; ');
+            const notesStr = m.notes.join(' / ');
+            const row = [
+                m.month,
+                m.latestDate,
+                m.bwCounter,
+                m.bwUsage,
+                m.colorCounter,
+                m.colorUsage,
+                m.totalUsage,
+                m.momDiff !== null ? m.momDiff : '',
+                m.momPct !== null ? m.momPct.toFixed(1) : '',
+                safeCsvCell(partsStr),
+                safeCsvCell(notesStr)
+            ];
+            csv += row.join(',') + '\n';
+        });
+
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const safeName = (customer.name || '고객사').replace(/[\\/:*?"<>|]/g, '_');
+        a.download = `카운트히스토리_${safeName}_${getLocalDateString()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`${customer.name} 카운트 히스토리 CSV가 저장되었습니다.`, 'success');
+    } catch (err) {
+        console.error('히스토리 CSV 저장 실패:', err);
+        alert('CSV 파일 생성 중 오류가 발생했습니다: ' + err.message);
+    }
+}
+window.exportCustomerHistoryCsv = exportCustomerHistoryCsv;
