@@ -140,6 +140,16 @@ let anMonthlyChart = null;
 let anRatioChart = null;
 let historyTrendChart = null;
 let historyRatioChart = null;
+let dashboardDeviceCharts = [];
+let analyticsDeviceCharts = [];
+let historyDeviceCharts = [];
+
+function destroyChartList(list) {
+    while (list && list.length > 0) {
+        const ch = list.pop();
+        try { if (ch) ch.destroy(); } catch (_) {}
+    }
+}
 
 // Per-device chart color palette & view mode state
 const DEVICE_CHART_PALETTE = [
@@ -1191,81 +1201,152 @@ function getDeviceChartLabel(stat, includeCustomerName = true) {
     return includeCustomerName ? `${stat.customerName} · ${devPart}` : devPart;
 }
 
-function buildPerDeviceMonthlyDatasets(months, deviceStatsList, maxTop = 7) {
-    // Score each device by usage across the target months
-    const scored = deviceStatsList.map(stat => {
-        let periodTotal = 0;
+function renderPerDeviceBwColorGrid(containerEl, chartList, months, labels, deviceStatsList, options = {}) {
+    destroyChartList(chartList);
+    if (!containerEl) return 0;
+    containerEl.innerHTML = '';
+
+    // Include every device with any activity in target months (or fallback to all devices if none have activity)
+    const items = deviceStatsList.map(stat => {
+        let periodBw = 0;
+        let periodColor = 0;
+        const bwData = [];
+        const colorData = [];
         months.forEach(m => {
-            const entry = stat.monthly && stat.monthly[m];
-            if (entry) periodTotal += entry.total;
-        });
-        return { stat, periodTotal };
-    }).filter(x => x.periodTotal > 0);
-
-    scored.sort((a, b) => b.periodTotal - a.periodTotal);
-
-    const topItems = scored.length > maxTop + 1 ? scored.slice(0, maxTop) : scored;
-    const otherItems = scored.length > maxTop + 1 ? scored.slice(maxTop) : [];
-
-    const datasets = topItems.map((entry, idx) => {
-        const palette = DEVICE_CHART_PALETTE[idx % DEVICE_CHART_PALETTE.length];
-        const totalArr = [];
-        const bwArr = [];
-        const colorArr = [];
-        months.forEach(m => {
-            const cell = entry.stat.monthly && entry.stat.monthly[m];
-            totalArr.push(cell ? cell.total : 0);
-            bwArr.push(cell ? cell.bw : 0);
-            colorArr.push(cell ? cell.color : 0);
+            const cell = stat.monthly && stat.monthly[m];
+            const b = cell ? (Number(cell.bw) || 0) : 0;
+            const c = cell ? (Number(cell.color) || 0) : 0;
+            periodBw += b;
+            periodColor += c;
+            bwData.push(b);
+            colorData.push(c);
         });
         return {
-            label: getDeviceChartLabel(entry.stat, true),
-            data: totalArr,
-            _bwData: bwArr,
-            _colorData: colorArr,
-            backgroundColor: palette.bg,
-            borderColor: palette.border,
-            borderWidth: 1.5,
-            borderRadius: 4
+            stat,
+            periodBw,
+            periodColor,
+            periodTotal: periodBw + periodColor,
+            bwData,
+            colorData
         };
     });
 
-    if (otherItems.length > 0) {
-        const totalArr = [];
-        const bwArr = [];
-        const colorArr = [];
-        months.forEach(m => {
-            let t = 0, b = 0, c = 0;
-            otherItems.forEach(({ stat }) => {
-                const cell = stat.monthly && stat.monthly[m];
-                if (cell) {
-                    t += cell.total;
-                    b += cell.bw;
-                    c += cell.color;
+    const activeItems = items.filter(x => x.periodTotal > 0);
+    const displayItems = activeItems.length > 0
+        ? activeItems.sort((a, b) => b.periodTotal - a.periodTotal)
+        : items.sort((a, b) => (a.stat.customerName || '').localeCompare(b.stat.customerName || '', 'ko', { sensitivity: 'base' }));
+
+    if (displayItems.length === 0) {
+        containerEl.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:2.5rem 1rem; color:var(--text-muted); font-size:0.88rem;">표시할 기기 데이터가 없습니다.</div>';
+        return 0;
+    }
+
+    displayItems.forEach((item) => {
+        const stat = item.stat;
+        const safeCustId = escapeHistoryHtml(String(stat.customerId));
+        const safeDevId = escapeHistoryHtml(String(stat.deviceId));
+        const titleText = getDeviceChartLabel(stat, true);
+        const subParts = [];
+        if (stat.serial) subParts.push(`S/N: ${stat.serial}`);
+        if (stat.contractBw > 0 || stat.contractColor > 0) {
+            subParts.push(`계약 흑백 ${stat.contractBw.toLocaleString()} / 컬러 ${stat.contractColor.toLocaleString()}`);
+        }
+
+        const card = document.createElement('div');
+        card.className = 'device-chart-card';
+        card.innerHTML = `
+            <div class="device-chart-card-header">
+                <div style="min-width:0;">
+                    <div class="device-chart-card-title" onclick="openCustomerHistory('${safeCustId}', '${safeDevId}')" title="클릭하여 이 기기의 상세 히스토리 보기">
+                        <i class="fa-solid fa-print" style="color:var(--primary); font-size:0.78rem; margin-right:0.35rem;"></i>${escapeHistoryHtml(titleText)}
+                    </div>
+                    ${subParts.length > 0 ? `<div class="device-chart-card-sub">${escapeHistoryHtml(subParts.join(' · '))}</div>` : ''}
+                </div>
+                <div class="device-chart-card-stats">
+                    <span class="device-chart-stat-bw">흑백 ${item.periodBw.toLocaleString()}</span>
+                    <span class="device-chart-stat-color">컬러 ${item.periodColor.toLocaleString()}</span>
+                </div>
+            </div>
+            <div class="device-chart-canvas-wrap">
+                <canvas></canvas>
+            </div>
+        `;
+        containerEl.appendChild(card);
+
+        const canvas = card.querySelector('canvas');
+        const ch = new Chart(canvas, {
+            type: 'bar',
+            data: {
+                labels: labels.length > 0 ? labels : ['데이터 없음'],
+                datasets: [
+                    {
+                        label: '흑백(BW)',
+                        data: labels.length > 0 ? item.bwData : [0],
+                        backgroundColor: 'rgba(59, 130, 246, 0.78)',
+                        borderColor: '#60a5fa',
+                        borderWidth: 1.5,
+                        borderRadius: 4
+                    },
+                    {
+                        label: '컬러(Color)',
+                        data: labels.length > 0 ? item.colorData : [0],
+                        backgroundColor: 'rgba(192, 132, 252, 0.78)',
+                        borderColor: '#c084fc',
+                        borderWidth: 1.5,
+                        borderRadius: 4
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: {
+                    mode: 'index',
+                    intersect: false
+                },
+                plugins: {
+                    legend: {
+                        position: 'top',
+                        labels: {
+                            color: '#94a3b8',
+                            boxWidth: 10,
+                            padding: 8,
+                            font: { family: 'Inter, Noto Sans KR', size: 11 }
+                        }
+                    },
+                    tooltip: {
+                        callbacks: {
+                            label: function(ctx) {
+                                return ` ${ctx.dataset.label}: ${(Number(ctx.raw) || 0).toLocaleString()} 매`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    x: {
+                        stacked: false,
+                        grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                        ticks: { color: '#94a3b8', font: { family: 'Inter, Noto Sans KR', size: 10 } }
+                    },
+                    y: {
+                        stacked: false,
+                        beginAtZero: true,
+                        grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                        ticks: {
+                            color: '#94a3b8',
+                            font: { family: 'Inter, Noto Sans KR', size: 10 },
+                            callback: function(val) {
+                                return val >= 10000 ? (val / 10000).toLocaleString() + '만' : Number(val).toLocaleString();
+                            }
+                        }
+                    }
                 }
-            });
-            totalArr.push(t);
-            bwArr.push(b);
-            colorArr.push(c);
+            }
         });
-        datasets.push({
-            label: `기타 (${otherItems.length}대)`,
-            data: totalArr,
-            _bwData: bwArr,
-            _colorData: colorArr,
-            backgroundColor: 'rgba(148, 163, 184, 0.6)',
-            borderColor: '#94a3b8',
-            borderWidth: 1.5,
-            borderRadius: 4
-        });
-    }
+        chartList.push(ch);
+    });
 
-    const useStacked = datasets.length > 4;
-    if (useStacked) {
-        datasets.forEach(ds => { ds.stack = 'devices'; });
-    }
-
-    return { datasets, useStacked, activeCount: scored.length };
+    return displayItems.length;
 }
 
 function setDashboardChartMode(mode) {
@@ -1282,12 +1363,16 @@ window.setDashboardChartMode = setDashboardChartMode;
 
 function renderUsageChart() {
     const ctx = document.getElementById('usageChart');
+    const singleWrap = document.getElementById('usageChartWrap');
+    const gridEl = document.getElementById('dashDeviceChartsGrid');
     if (!ctx) return;
 
-    // Destroy existing chart if it exists
+    // Destroy previous charts
     if (usageChart) {
         usageChart.destroy();
+        usageChart = null;
     }
+    destroyChartList(dashboardDeviceCharts);
 
     // Sync pill UI
     const pillWrap = document.getElementById('dashChartModeBtns');
@@ -1312,54 +1397,53 @@ function renderUsageChart() {
         return `${parseInt(parts[1], 10)}월`;
     });
 
-    let datasets = [];
-    let useStacked = false;
-    let isPerDevice = dashboardChartMode === 'by-device';
-
-    if (isPerDevice) {
+    if (dashboardChartMode === 'by-device' && gridEl) {
+        if (singleWrap) singleWrap.style.display = 'none';
+        gridEl.style.display = 'grid';
         const { deviceStatsList } = buildAnalyticsDataset();
-        const built = buildPerDeviceMonthlyDatasets(months, deviceStatsList, 7);
-        datasets = built.datasets;
-        useStacked = built.useStacked;
+        renderPerDeviceBwColorGrid(gridEl, dashboardDeviceCharts, months, labels, deviceStatsList);
+        return;
     }
 
-    if (!isPerDevice || datasets.length === 0) {
-        isPerDevice = false;
-        useStacked = false;
-        const bwData = [];
-        const colorData = [];
-        months.forEach(m => {
-            const insps = state.inspections.filter(i => i.date && typeof i.date === 'string' && i.date.startsWith(m));
-            const bwSum = insps.reduce((sum, curr) => sum + (Number(curr.bwUsage) || 0), 0);
-            const colorSum = insps.reduce((sum, curr) => sum + (Number(curr.colorUsage) || 0), 0);
-            bwData.push(bwSum);
-            colorData.push(colorSum);
-        });
-        datasets = [
-            {
-                label: '흑백 사용량',
-                data: bwData,
-                backgroundColor: 'rgba(59, 130, 246, 0.65)',
-                borderColor: '#60a5fa',
-                borderWidth: 1.5,
-                borderRadius: 4
-            },
-            {
-                label: '컬러 사용량',
-                data: colorData,
-                backgroundColor: 'rgba(168, 85, 247, 0.65)',
-                borderColor: '#c084fc',
-                borderWidth: 1.5,
-                borderRadius: 4
-            }
-        ];
+    // Combined overall BW/Color view
+    if (gridEl) {
+        gridEl.style.display = 'none';
+        gridEl.innerHTML = '';
     }
+    if (singleWrap) singleWrap.style.display = '';
+
+    const bwData = [];
+    const colorData = [];
+    months.forEach(m => {
+        const insps = state.inspections.filter(i => i.date && typeof i.date === 'string' && i.date.startsWith(m));
+        const bwSum = insps.reduce((sum, curr) => sum + (Number(curr.bwUsage) || 0), 0);
+        const colorSum = insps.reduce((sum, curr) => sum + (Number(curr.colorUsage) || 0), 0);
+        bwData.push(bwSum);
+        colorData.push(colorSum);
+    });
 
     usageChart = new Chart(ctx, {
         type: 'bar',
         data: {
             labels: labels,
-            datasets: datasets
+            datasets: [
+                {
+                    label: '흑백 사용량',
+                    data: bwData,
+                    backgroundColor: 'rgba(59, 130, 246, 0.72)',
+                    borderColor: '#60a5fa',
+                    borderWidth: 1.5,
+                    borderRadius: 4
+                },
+                {
+                    label: '컬러 사용량',
+                    data: colorData,
+                    backgroundColor: 'rgba(168, 85, 247, 0.72)',
+                    borderColor: '#c084fc',
+                    borderWidth: 1.5,
+                    borderRadius: 4
+                }
+            ]
         },
         options: {
             responsive: true,
@@ -1373,61 +1457,29 @@ function renderUsageChart() {
                     position: 'top',
                     labels: {
                         color: '#94a3b8',
-                        boxWidth: 12,
-                        padding: 10,
-                        font: {
-                            family: 'Inter, Noto Sans KR',
-                            size: 11
-                        }
+                        font: { family: 'Inter, Noto Sans KR' }
                     }
                 },
                 tooltip: {
                     callbacks: {
                         label: function(context) {
-                            const val = Number(context.raw) || 0;
-                            if (isPerDevice && val === 0) return null;
-                            if (isPerDevice && context.dataset._bwData) {
-                                const bw = context.dataset._bwData[context.dataIndex] || 0;
-                                const col = context.dataset._colorData[context.dataIndex] || 0;
-                                return ` ${context.dataset.label}: ${val.toLocaleString()} 매 (흑백 ${bw.toLocaleString()} / 컬러 ${col.toLocaleString()})`;
-                            }
-                            return ` ${context.dataset.label}: ${val.toLocaleString()} 매`;
-                        },
-                        afterBody: function(items) {
-                            if (!isPerDevice || !items || items.length === 0) return '';
-                            const sum = items.reduce((acc, it) => acc + (Number(it.raw) || 0), 0);
-                            return [` ──────────`, ` 월 전체 합계: ${sum.toLocaleString()} 매`];
+                            return ` ${context.dataset.label}: ${(Number(context.raw) || 0).toLocaleString()} 매`;
                         }
                     }
                 }
             },
             scales: {
                 x: {
-                    stacked: useStacked,
-                    grid: {
-                        color: 'rgba(255, 255, 255, 0.04)'
-                    },
-                    ticks: {
-                        color: '#94a3b8',
-                        font: {
-                            family: 'Inter, Noto Sans KR'
-                        }
-                    }
+                    grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                    ticks: { color: '#94a3b8', font: { family: 'Inter, Noto Sans KR' } }
                 },
                 y: {
-                    stacked: useStacked,
                     beginAtZero: true,
-                    grid: {
-                        color: 'rgba(255, 255, 255, 0.04)'
-                    },
+                    grid: { color: 'rgba(255, 255, 255, 0.04)' },
                     ticks: {
                         color: '#94a3b8',
-                        font: {
-                            family: 'Inter, Noto Sans KR'
-                        },
-                        callback: function(value) {
-                            return value.toLocaleString();
-                        }
+                        font: { family: 'Inter, Noto Sans KR' },
+                        callback: function(value) { return value.toLocaleString(); }
                     }
                 }
             }
@@ -1694,70 +1746,70 @@ function renderAnalyticsCharts(monthlyStats, totalBw, totalColor, deviceStatsLis
 
     // 1. Monthly Chart
     const mCtx = document.getElementById('anMonthlyChart');
-    if (mCtx) {
-        if (anMonthlyChart) {
-            anMonthlyChart.destroy();
+    const singleWrap = document.getElementById('anMonthlyChartWrap');
+    const gridEl = document.getElementById('anDeviceChartsGrid');
+
+    if (anMonthlyChart) {
+        anMonthlyChart.destroy();
+        anMonthlyChart = null;
+    }
+    destroyChartList(analyticsDeviceCharts);
+
+    const monthSource = selectedDevice ? (selectedDevice.monthly || {}) : monthlyStats;
+    const sortedMonths = Object.keys(monthSource).sort();
+    const recentMonths = sortedMonths.length > 12 ? sortedMonths.slice(-12) : sortedMonths;
+
+    const labels = recentMonths.map(m => {
+        const parts = m.split('-');
+        return parts.length === 2 ? `${parts[0].slice(2)}년 ${parseInt(parts[1], 10)}월` : m;
+    });
+
+    const isPerDeviceGrid = !selectedDevice && analyticsChartMode === 'by-device' && gridEl;
+
+    if (isPerDeviceGrid) {
+        if (singleWrap) singleWrap.style.display = 'none';
+        gridEl.style.display = 'grid';
+        const renderedCount = renderPerDeviceBwColorGrid(gridEl, analyticsDeviceCharts, recentMonths, labels, deviceStatsList);
+        if (monthlySubEl) {
+            monthlySubEl.textContent = `기기별 개별 월간 출력량 · 흑백/컬러 구분 (${renderedCount}대)`;
         }
-
-        const monthSource = selectedDevice ? (selectedDevice.monthly || {}) : monthlyStats;
-        const sortedMonths = Object.keys(monthSource).sort();
-        const recentMonths = sortedMonths.length > 12 ? sortedMonths.slice(-12) : sortedMonths;
-
-        const labels = recentMonths.map(m => {
-            const parts = m.split('-');
-            return parts.length === 2 ? `${parts[0].slice(2)}년 ${parseInt(parts[1], 10)}월` : m;
-        });
-
-        let datasets = [];
-        let useStacked = false;
-        let isPerDevice = !selectedDevice && analyticsChartMode === 'by-device';
-
-        if (isPerDevice && recentMonths.length > 0) {
-            const built = buildPerDeviceMonthlyDatasets(recentMonths, deviceStatsList, 7);
-            datasets = built.datasets;
-            useStacked = built.useStacked;
-            if (monthlySubEl) {
-                monthlySubEl.textContent = built.activeCount > 8
-                    ? `기기별 월간 출력량 비교 (상위 7대 + 기타 ${built.activeCount - 7}대)`
-                    : `기기별 월간 출력량 비교 (${built.activeCount}대)`;
-            }
+    } else if (mCtx) {
+        if (gridEl) {
+            gridEl.style.display = 'none';
+            gridEl.innerHTML = '';
         }
+        if (singleWrap) singleWrap.style.display = '';
 
-        if (!isPerDevice || datasets.length === 0) {
-            isPerDevice = false;
-            useStacked = false;
-            const bwData = recentMonths.map(m => (monthSource[m] ? monthSource[m].bw : 0));
-            const colorData = recentMonths.map(m => (monthSource[m] ? monthSource[m].color : 0));
-            if (monthlySubEl) {
-                monthlySubEl.textContent = selectedDevice
-                    ? `${getDeviceChartLabel(selectedDevice, true)} · 월별 흑백/컬러`
-                    : '전체 흑백 / 컬러 월별 집계';
-            }
-            datasets = [
-                {
-                    label: '흑백(BW)',
-                    data: bwData,
-                    backgroundColor: 'rgba(59, 130, 246, 0.75)',
-                    borderColor: '#60a5fa',
-                    borderWidth: 1.5,
-                    borderRadius: 4
-                },
-                {
-                    label: '컬러(Color)',
-                    data: colorData,
-                    backgroundColor: 'rgba(192, 132, 252, 0.75)',
-                    borderColor: '#c084fc',
-                    borderWidth: 1.5,
-                    borderRadius: 4
-                }
-            ];
+        const bwData = recentMonths.map(m => (monthSource[m] ? monthSource[m].bw : 0));
+        const colorData = recentMonths.map(m => (monthSource[m] ? monthSource[m].color : 0));
+        if (monthlySubEl) {
+            monthlySubEl.textContent = selectedDevice
+                ? `${getDeviceChartLabel(selectedDevice, true)} · 월별 흑백/컬러`
+                : '전체 합계 · 흑백 / 컬러 월별 집계';
         }
 
         anMonthlyChart = new Chart(mCtx, {
             type: 'bar',
             data: {
                 labels: labels.length > 0 ? labels : ['데이터 없음'],
-                datasets: labels.length > 0 ? datasets : [{
+                datasets: labels.length > 0 ? [
+                    {
+                        label: '흑백(BW)',
+                        data: bwData,
+                        backgroundColor: 'rgba(59, 130, 246, 0.78)',
+                        borderColor: '#60a5fa',
+                        borderWidth: 1.5,
+                        borderRadius: 4
+                    },
+                    {
+                        label: '컬러(Color)',
+                        data: colorData,
+                        backgroundColor: 'rgba(192, 132, 252, 0.78)',
+                        borderColor: '#c084fc',
+                        borderWidth: 1.5,
+                        borderRadius: 4
+                    }
+                ] : [{
                     label: '출력량',
                     data: [0],
                     backgroundColor: 'rgba(148, 163, 184, 0.25)'
@@ -1783,31 +1835,19 @@ function renderAnalyticsCharts(monthlyStats, totalBw, totalColor, deviceStatsLis
                     tooltip: {
                         callbacks: {
                             label: function(ctx) {
-                                const val = Number(ctx.raw) || 0;
-                                if (isPerDevice && val === 0) return null;
-                                if (isPerDevice && ctx.dataset._bwData) {
-                                    const bw = ctx.dataset._bwData[ctx.dataIndex] || 0;
-                                    const col = ctx.dataset._colorData[ctx.dataIndex] || 0;
-                                    return ` ${ctx.dataset.label}: ${val.toLocaleString()} 매 (흑백 ${bw.toLocaleString()} / 컬러 ${col.toLocaleString()})`;
-                                }
-                                return ` ${ctx.dataset.label}: ${val.toLocaleString()} 매`;
-                            },
-                            afterBody: function(items) {
-                                if (!isPerDevice || !items || items.length === 0) return '';
-                                const sum = items.reduce((acc, it) => acc + (Number(it.raw) || 0), 0);
-                                return [` ──────────`, ` 월 전체 합계: ${sum.toLocaleString()} 매`];
+                                return ` ${ctx.dataset.label}: ${(Number(ctx.raw) || 0).toLocaleString()} 매`;
                             }
                         }
                     }
                 },
                 scales: {
                     x: {
-                        stacked: useStacked,
+                        stacked: false,
                         grid: { color: 'rgba(255, 255, 255, 0.04)' },
                         ticks: { color: '#94a3b8', font: { family: 'Inter, Noto Sans KR', size: 11 } }
                     },
                     y: {
-                        stacked: useStacked,
+                        stacked: false,
                         beginAtZero: true,
                         grid: { color: 'rgba(255, 255, 255, 0.04)' },
                         ticks: {
@@ -6514,16 +6554,41 @@ function destroyHistoryCharts() {
         historyRatioChart.destroy();
         historyRatioChart = null;
     }
+    destroyChartList(historyDeviceCharts);
+}
+
+function getHistoryDeviceDisplayLabels(targetDevices) {
+    const baseLabels = targetDevices.map(dev => {
+        const mName = dev.model ? String(dev.model).trim() : '';
+        const dName = dev.name ? String(dev.name).trim() : '';
+        const isCustom = dName && dName !== '복사기 RT' && dName !== '복사기 기본' && dName !== mName;
+        if (isCustom && mName) return `${dName} (${mName})`;
+        return mName || dName || '복사기';
+    });
+    const labelCounts = {};
+    baseLabels.forEach(l => { labelCounts[l] = (labelCounts[l] || 0) + 1; });
+
+    return targetDevices.map((dev, idx) => {
+        const base = baseLabels[idx];
+        if (labelCounts[base] > 1) {
+            const sn = dev.serial ? String(dev.serial).trim() : '';
+            return sn ? `${base} [${sn.length > 6 ? sn.slice(-4) : sn}]` : `${base} #${idx + 1}`;
+        }
+        return base;
+    });
 }
 
 function renderHistoryTrendChart(data) {
     const canvas = document.getElementById('historyTrendChart');
+    const mainWrap = document.getElementById('historyMainChartWrap');
+    const gridEl = document.getElementById('historyDeviceChartsGrid');
     if (!canvas) return;
 
     if (historyTrendChart) {
         historyTrendChart.destroy();
         historyTrendChart = null;
     }
+    destroyChartList(historyDeviceCharts);
 
     const subtitleEl = document.getElementById('histChartSubtitle');
     const contractToggleWrap = document.getElementById('histContractLineToggleWrap');
@@ -6549,100 +6614,293 @@ function renderHistoryTrendChart(data) {
         splitToggleEl.checked = historyState.splitByDevice !== false;
     }
     if (contractToggleWrap) {
-        contractToggleWrap.style.display = (!isSplitDevice && mode !== 'counter' && data.contractTotal > 0) ? 'inline-flex' : 'none';
+        const hasAnyContract = isSplitDevice
+            ? data.targetDevices.some(d => (Number(d.contractBw) || 0) > 0 || (Number(d.contractColor) || 0) > 0)
+            : data.contractTotal > 0;
+        contractToggleWrap.style.display = (mode !== 'counter' && hasAnyContract) ? 'inline-flex' : 'none';
     }
+
+    // Per-device individual BW/Color chart cards when multi-device & splitByDevice is ON
+    if (isSplitDevice && gridEl) {
+        if (mainWrap) mainWrap.style.display = 'none';
+        gridEl.style.display = 'grid';
+        gridEl.innerHTML = '';
+
+        if (subtitleEl) {
+            if (mode === 'bar-trend') {
+                subtitleEl.textContent = '보유 기기별 개별 월간 사용량 · 흑백 / 컬러 분리 표시';
+            } else if (mode === 'line') {
+                subtitleEl.textContent = '보유 기기별 월간 흑백 / 컬러 추이 곡선';
+            } else {
+                subtitleEl.textContent = '보유 기기별 계량기 흑백 / 컬러 누적 카운터 추이';
+            }
+        }
+
+        const devLabels = getHistoryDeviceDisplayLabels(data.targetDevices);
+
+        data.targetDevices.forEach((dev, idx) => {
+            const devIdStr = String(dev.id);
+            const devBwData = series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].bwUsage : 0);
+            const devColorData = series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].colorUsage : 0);
+            const devBwCounterData = series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].bwCounter : null);
+            const devColorCounterData = series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].colorCounter : null);
+
+            const sumBw = devBwData.reduce((a, b) => a + b, 0);
+            const sumColor = devColorData.reduce((a, b) => a + b, 0);
+            const devContractBw = Number(dev.contractBw) || 0;
+            const devContractColor = Number(dev.contractColor) || 0;
+
+            const subParts = [];
+            if (dev.serial) subParts.push(`S/N: ${dev.serial}`);
+            if (devContractBw > 0 || devContractColor > 0) {
+                subParts.push(`계약 흑백 ${devContractBw.toLocaleString()}매 / 컬러 ${devContractColor.toLocaleString()}매`);
+            }
+
+            const card = document.createElement('div');
+            card.className = 'device-chart-card';
+            card.innerHTML = `
+                <div class="device-chart-card-header">
+                    <div style="min-width:0;">
+                        <div class="device-chart-card-title" style="cursor:default;">
+                            <i class="fa-solid fa-print" style="color:var(--primary); font-size:0.8rem; margin-right:0.35rem;"></i>${escapeHistoryHtml(devLabels[idx])}
+                        </div>
+                        ${subParts.length > 0 ? `<div class="device-chart-card-sub">${escapeHistoryHtml(subParts.join(' · '))}</div>` : ''}
+                    </div>
+                    <div class="device-chart-card-stats">
+                        <span class="device-chart-stat-bw">흑백 ${sumBw.toLocaleString()}매</span>
+                        <span class="device-chart-stat-color">컬러 ${sumColor.toLocaleString()}매</span>
+                    </div>
+                </div>
+                <div class="history-device-chart-canvas-wrap">
+                    <canvas></canvas>
+                </div>
+            `;
+            gridEl.appendChild(card);
+
+            let devChartType = 'bar';
+            let devDatasets = [];
+
+            if (mode === 'bar-trend') {
+                devChartType = 'bar';
+                devDatasets = [
+                    {
+                        type: 'bar',
+                        label: '흑백 사용량',
+                        data: devBwData,
+                        backgroundColor: 'rgba(59, 130, 246, 0.78)',
+                        borderColor: '#60a5fa',
+                        borderWidth: 1.5,
+                        borderRadius: 4,
+                        order: 3
+                    },
+                    {
+                        type: 'bar',
+                        label: '컬러 사용량',
+                        data: devColorData,
+                        backgroundColor: 'rgba(192, 132, 252, 0.8)',
+                        borderColor: '#c084fc',
+                        borderWidth: 1.5,
+                        borderRadius: 4,
+                        order: 2
+                    }
+                ];
+                if (historyState.showContractLine && series.length > 0) {
+                    if (devContractBw > 0) {
+                        devDatasets.push({
+                            type: 'line',
+                            label: `계약 흑백 (${devContractBw.toLocaleString()})`,
+                            data: series.map(() => devContractBw),
+                            borderColor: '#38bdf8',
+                            backgroundColor: 'transparent',
+                            borderWidth: 1.8,
+                            borderDash: [5, 4],
+                            pointRadius: 0,
+                            tension: 0,
+                            order: 1
+                        });
+                    }
+                    if (devContractColor > 0) {
+                        devDatasets.push({
+                            type: 'line',
+                            label: `계약 컬러 (${devContractColor.toLocaleString()})`,
+                            data: series.map(() => devContractColor),
+                            borderColor: '#f59e0b',
+                            backgroundColor: 'transparent',
+                            borderWidth: 1.8,
+                            borderDash: [4, 4],
+                            pointRadius: 0,
+                            tension: 0,
+                            order: 0
+                        });
+                    }
+                }
+            } else if (mode === 'line') {
+                devChartType = 'line';
+                devDatasets = [
+                    {
+                        label: '흑백 사용량',
+                        data: devBwData,
+                        borderColor: '#60a5fa',
+                        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+                        fill: true,
+                        borderWidth: 2.3,
+                        tension: 0.3,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5.5
+                    },
+                    {
+                        label: '컬러 사용량',
+                        data: devColorData,
+                        borderColor: '#c084fc',
+                        backgroundColor: 'rgba(192, 132, 252, 0.12)',
+                        fill: true,
+                        borderWidth: 2.3,
+                        tension: 0.3,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5.5
+                    }
+                ];
+                if (historyState.showContractLine && series.length > 0) {
+                    if (devContractBw > 0) {
+                        devDatasets.push({
+                            label: `계약 흑백 (${devContractBw.toLocaleString()})`,
+                            data: series.map(() => devContractBw),
+                            borderColor: '#38bdf8',
+                            backgroundColor: 'transparent',
+                            borderWidth: 1.6,
+                            borderDash: [5, 4],
+                            pointRadius: 0,
+                            tension: 0
+                        });
+                    }
+                    if (devContractColor > 0) {
+                        devDatasets.push({
+                            label: `계약 컬러 (${devContractColor.toLocaleString()})`,
+                            data: series.map(() => devContractColor),
+                            borderColor: '#f59e0b',
+                            backgroundColor: 'transparent',
+                            borderWidth: 1.6,
+                            borderDash: [4, 4],
+                            pointRadius: 0,
+                            tension: 0
+                        });
+                    }
+                }
+            } else {
+                devChartType = 'line';
+                devDatasets = [
+                    {
+                        label: '흑백 누적 카운터',
+                        data: devBwCounterData,
+                        borderColor: '#60a5fa',
+                        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+                        fill: true,
+                        borderWidth: 2.3,
+                        tension: 0.25,
+                        spanGaps: true,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5.5
+                    },
+                    {
+                        label: '컬러 누적 카운터',
+                        data: devColorCounterData,
+                        borderColor: '#c084fc',
+                        backgroundColor: 'rgba(192, 132, 252, 0.12)',
+                        fill: true,
+                        borderWidth: 2.3,
+                        tension: 0.25,
+                        spanGaps: true,
+                        pointRadius: 3.5,
+                        pointHoverRadius: 5.5
+                    }
+                ];
+            }
+
+            const devCanvas = card.querySelector('canvas');
+            const ch = new Chart(devCanvas, {
+                type: devChartType,
+                data: {
+                    labels: labels.length > 0 ? labels : ['데이터 없음'],
+                    datasets: labels.length > 0 ? devDatasets : [{
+                        label: '사용량',
+                        data: [0],
+                        backgroundColor: 'rgba(148, 163, 184, 0.25)'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    interaction: {
+                        mode: 'index',
+                        intersect: false
+                    },
+                    plugins: {
+                        legend: {
+                            position: 'top',
+                            labels: {
+                                color: '#cbd5e1',
+                                usePointStyle: true,
+                                padding: 10,
+                                font: { family: 'Inter, Noto Sans KR', size: 11 }
+                            }
+                        },
+                        tooltip: {
+                            backgroundColor: 'rgba(15, 23, 42, 0.95)',
+                            titleColor: '#f8fafc',
+                            bodyColor: '#e2e8f0',
+                            borderColor: 'rgba(14, 165, 233, 0.4)',
+                            borderWidth: 1,
+                            padding: 10,
+                            callbacks: {
+                                label: function(ctx) {
+                                    if (ctx.raw === null || ctx.raw === undefined) return null;
+                                    return ` ${ctx.dataset.label}: ${(Number(ctx.raw) || 0).toLocaleString()} 매`;
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            stacked: false,
+                            grid: { color: 'rgba(255, 255, 255, 0.04)' },
+                            ticks: { color: '#94a3b8', font: { family: 'Inter, Noto Sans KR', size: 11 } }
+                        },
+                        y: {
+                            stacked: false,
+                            beginAtZero: mode !== 'counter',
+                            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                            ticks: {
+                                color: '#94a3b8',
+                                font: { family: 'Inter, Noto Sans KR', size: 11 },
+                                callback: function(val) {
+                                    if (val >= 10000) return (val / 10000).toLocaleString() + '만';
+                                    return Number(val).toLocaleString();
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            historyDeviceCharts.push(ch);
+        });
+        return;
+    }
+
+    // Single chart view (single device selected, single-device customer, or split toggle OFF)
+    if (gridEl) {
+        gridEl.style.display = 'none';
+        gridEl.innerHTML = '';
+    }
+    if (mainWrap) mainWrap.style.display = '';
 
     let chartType = 'bar';
     let datasets = [];
     let stackedAxes = false;
 
-    if (isSplitDevice) {
-        // Build unique human-readable labels per device
-        const baseLabels = data.targetDevices.map(dev => {
-            const mName = dev.model ? String(dev.model).trim() : '';
-            const dName = dev.name ? String(dev.name).trim() : '';
-            const isCustom = dName && dName !== '복사기 RT' && dName !== '복사기 기본' && dName !== mName;
-            if (isCustom && mName) return `${dName} (${mName})`;
-            return mName || dName || '복사기';
-        });
-        const labelCounts = {};
-        baseLabels.forEach(l => { labelCounts[l] = (labelCounts[l] || 0) + 1; });
-
-        const devLabels = data.targetDevices.map((dev, idx) => {
-            const base = baseLabels[idx];
-            if (labelCounts[base] > 1) {
-                const sn = dev.serial ? String(dev.serial).trim() : '';
-                return sn ? `${base} [${sn.length > 6 ? sn.slice(-4) : sn}]` : `${base} #${idx + 1}`;
-            }
-            return base;
-        });
-
-        if (mode === 'bar-trend') {
-            if (subtitleEl) subtitleEl.textContent = '보유 기기별 월간 사용량 비교 (막대에 마우스를 올리면 흑백·컬러 상세 표시)';
-            chartType = 'bar';
-            stackedAxes = data.targetDevices.length > 4;
-            datasets = data.targetDevices.map((dev, idx) => {
-                const devIdStr = String(dev.id);
-                const palette = DEVICE_CHART_PALETTE[idx % DEVICE_CHART_PALETTE.length];
-                return {
-                    type: 'bar',
-                    label: devLabels[idx],
-                    data: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].totalUsage : 0),
-                    _bwData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].bwUsage : 0),
-                    _colorData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].colorUsage : 0),
-                    backgroundColor: palette.bg,
-                    borderColor: palette.border,
-                    borderWidth: 1.5,
-                    borderRadius: 4,
-                    ...(stackedAxes ? { stack: 'devices' } : {})
-                };
-            });
-        } else if (mode === 'line') {
-            if (subtitleEl) subtitleEl.textContent = '보유 기기별 월간 총 사용량 추이 곡선';
-            chartType = 'line';
-            datasets = data.targetDevices.map((dev, idx) => {
-                const devIdStr = String(dev.id);
-                const palette = DEVICE_CHART_PALETTE[idx % DEVICE_CHART_PALETTE.length];
-                return {
-                    label: devLabels[idx],
-                    data: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].totalUsage : 0),
-                    _bwData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].bwUsage : 0),
-                    _colorData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].colorUsage : 0),
-                    borderColor: palette.border,
-                    backgroundColor: 'transparent',
-                    borderWidth: 2.5,
-                    tension: 0.3,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
-                    pointBackgroundColor: palette.border
-                };
-            });
-        } else {
-            if (subtitleEl) subtitleEl.textContent = '보유 기기별 계량기 누적 카운터 추이 (흑백+컬러 합계 · hover 시 상세 표시)';
-            chartType = 'line';
-            datasets = data.targetDevices.map((dev, idx) => {
-                const devIdStr = String(dev.id);
-                const palette = DEVICE_CHART_PALETTE[idx % DEVICE_CHART_PALETTE.length];
-                return {
-                    label: `${devLabels[idx]} 누적`,
-                    data: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].totalCounter : null),
-                    _bwCounterData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].bwCounter : null),
-                    _colorCounterData: series.map(m => (m.byDevice && m.byDevice[devIdStr]) ? m.byDevice[devIdStr].colorCounter : null),
-                    borderColor: palette.border,
-                    backgroundColor: 'transparent',
-                    borderWidth: 2.5,
-                    tension: 0.25,
-                    spanGaps: true,
-                    pointRadius: 4,
-                    pointHoverRadius: 6,
-                    pointBackgroundColor: palette.border
-                };
-            });
-        }
-    } else if (mode === 'bar-trend') {
-        if (subtitleEl) subtitleEl.textContent = '월별 흑백·컬러 누적 막대 + 월 평균선 및 계약 기준선';
+    if (mode === 'bar-trend') {
+        if (subtitleEl) subtitleEl.textContent = '월별 흑백·컬러 사용량 막대 + 월 평균선 및 계약 기준선';
         chartType = 'bar';
-        stackedAxes = true;
+        stackedAxes = false;
         datasets = [
             {
                 type: 'bar',
@@ -6650,9 +6908,8 @@ function renderHistoryTrendChart(data) {
                 data: bwValues,
                 backgroundColor: 'rgba(59, 130, 246, 0.78)',
                 borderColor: '#60a5fa',
-                borderWidth: 1,
+                borderWidth: 1.5,
                 borderRadius: 4,
-                stack: 'usage',
                 order: 3
             },
             {
@@ -6661,9 +6918,8 @@ function renderHistoryTrendChart(data) {
                 data: colorValues,
                 backgroundColor: 'rgba(192, 132, 252, 0.8)',
                 borderColor: '#c084fc',
-                borderWidth: 1,
+                borderWidth: 1.5,
                 borderRadius: 4,
-                stack: 'usage',
                 order: 2
             }
         ];
@@ -6679,7 +6935,6 @@ function renderHistoryTrendChart(data) {
                 pointRadius: 0,
                 pointHoverRadius: 4,
                 tension: 0,
-                stack: 'ref-avg',
                 order: 1
             });
         }
@@ -6695,7 +6950,6 @@ function renderHistoryTrendChart(data) {
                 pointRadius: 0,
                 pointHoverRadius: 4,
                 tension: 0,
-                stack: 'ref-contract',
                 order: 0
             });
         }
@@ -6815,16 +7069,6 @@ function renderHistoryTrendChart(data) {
                         label: function(ctx) {
                             if (ctx.raw === null || ctx.raw === undefined) return null;
                             const val = Number(ctx.raw) || 0;
-                            if (isSplitDevice && mode !== 'counter' && ctx.dataset._bwData) {
-                                const bw = ctx.dataset._bwData[ctx.dataIndex] || 0;
-                                const col = ctx.dataset._colorData[ctx.dataIndex] || 0;
-                                return ` ${ctx.dataset.label}: ${val.toLocaleString()} 매 (흑백 ${bw.toLocaleString()} / 컬러 ${col.toLocaleString()})`;
-                            }
-                            if (isSplitDevice && mode === 'counter' && ctx.dataset._bwCounterData) {
-                                const bwC = ctx.dataset._bwCounterData[ctx.dataIndex] || 0;
-                                const colC = ctx.dataset._colorCounterData[ctx.dataIndex] || 0;
-                                return ` ${ctx.dataset.label}: ${val.toLocaleString()} (흑백 ${bwC.toLocaleString()} / 컬러 ${colC.toLocaleString()})`;
-                            }
                             return ` ${ctx.dataset.label}: ${val.toLocaleString()} 매`;
                         },
                         afterBody: function(items) {
@@ -7045,62 +7289,184 @@ function renderHistoryMonthlyTable(data) {
         return;
     }
 
-    const maxMonthTotal = Math.max(...data.monthlySeries.map(m => m.totalUsage), 1);
+    const isSplitDevice = data.targetDevices && data.targetDevices.length > 1 && historyState.splitByDevice !== false;
     const displayRows = historyState.sortDesc ? [...data.monthlySeries].reverse() : [...data.monthlySeries];
 
-    displayRows.forEach(m => {
-        const barPct = Math.round((m.totalUsage / maxMonthTotal) * 100);
-        let momHtml = '<span class="hist-mom-badge hist-mom-flat">-</span>';
-        if (m.momDiff !== null) {
-            if (m.momDiff > 0) {
-                const pctText = m.momPct !== null ? `+${m.momPct.toFixed(1)}%` : `+${m.momDiff.toLocaleString()}`;
-                momHtml = `<span class="hist-mom-badge hist-mom-up" title="+${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-up"></i> ${pctText}</span>`;
-            } else if (m.momDiff < 0) {
-                const pctText = m.momPct !== null ? `${m.momPct.toFixed(1)}%` : `${m.momDiff.toLocaleString()}`;
-                momHtml = `<span class="hist-mom-badge hist-mom-down" title="${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-down"></i> ${pctText}</span>`;
-            } else {
-                momHtml = '<span class="hist-mom-badge hist-mom-flat">0.0%</span>';
+    if (isSplitDevice) {
+        const devLabels = getHistoryDeviceDisplayLabels(data.targetDevices);
+        const devLabelMap = {};
+        const devObjMap = {};
+        data.targetDevices.forEach((dev, idx) => {
+            devLabelMap[String(dev.id)] = devLabels[idx];
+            devObjMap[String(dev.id)] = dev;
+        });
+
+        // Compute per-device chronological MoM map & max usage for bar scale
+        const devMomMap = {};
+        let maxDevMonthTotal = 1;
+        data.targetDevices.forEach(dev => {
+            const devIdStr = String(dev.id);
+            let prevTotal = null;
+            let prevBaseline = true;
+            data.monthlySeries.forEach(m => {
+                const monthRecs = m.records.filter(r => String(r.resolvedDeviceId) === devIdStr);
+                if (monthRecs.length === 0) return;
+                const dInfo = m.byDevice && m.byDevice[devIdStr] ? m.byDevice[devIdStr] : { totalUsage: 0 };
+                if (dInfo.totalUsage > maxDevMonthTotal) maxDevMonthTotal = dInfo.totalUsage;
+                const isBaseOnly = monthRecs.every(r => r.isBaseline && r.totalUsageNum === 0);
+                let momDiff = null;
+                let momPct = null;
+                if (prevTotal !== null && !prevBaseline) {
+                    momDiff = dInfo.totalUsage - prevTotal;
+                    momPct = prevTotal > 0 ? (momDiff / prevTotal) * 100 : null;
+                }
+                devMomMap[`${m.month}::${devIdStr}`] = { momDiff, momPct, isBaseOnly };
+                prevTotal = dInfo.totalUsage;
+                prevBaseline = isBaseOnly;
+            });
+        });
+
+        displayRows.forEach(m => {
+            // Find devices that have records in this month
+            const activeDevIds = data.targetDevices
+                .map(d => String(d.id))
+                .filter(devIdStr => m.records.some(r => String(r.resolvedDeviceId) === devIdStr));
+
+            activeDevIds.forEach((devIdStr, dIdx) => {
+                const dev = devObjMap[devIdStr];
+                const dLabel = devLabelMap[devIdStr] || '복사기';
+                const monthRecs = m.records.filter(r => String(r.resolvedDeviceId) === devIdStr);
+                const latestRec = monthRecs[monthRecs.length - 1];
+                const dInfo = (m.byDevice && m.byDevice[devIdStr])
+                    ? m.byDevice[devIdStr]
+                    : { bwUsage: 0, colorUsage: 0, totalUsage: 0, bwCounter: 0, colorCounter: 0 };
+
+                const momInfo = devMomMap[`${m.month}::${devIdStr}`] || { momDiff: null, momPct: null, isBaseOnly: false };
+                const barPct = Math.round((dInfo.totalUsage / maxDevMonthTotal) * 100);
+
+                let momHtml = '<span class="hist-mom-badge hist-mom-flat">-</span>';
+                if (momInfo.momDiff !== null) {
+                    if (momInfo.momDiff > 0) {
+                        const pctText = momInfo.momPct !== null ? `+${momInfo.momPct.toFixed(1)}%` : `+${momInfo.momDiff.toLocaleString()}`;
+                        momHtml = `<span class="hist-mom-badge hist-mom-up" title="+${momInfo.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-up"></i> ${pctText}</span>`;
+                    } else if (momInfo.momDiff < 0) {
+                        const pctText = momInfo.momPct !== null ? `${momInfo.momPct.toFixed(1)}%` : `${momInfo.momDiff.toLocaleString()}`;
+                        momHtml = `<span class="hist-mom-badge hist-mom-down" title="${momInfo.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-down"></i> ${pctText}</span>`;
+                    } else {
+                        momHtml = '<span class="hist-mom-badge hist-mom-flat">0.0%</span>';
+                    }
+                }
+
+                const devContractBw = Number(dev && dev.contractBw) || 0;
+                const devContractColor = Number(dev && dev.contractColor) || 0;
+                const isBwOver = devContractBw > 0 && dInfo.bwUsage > devContractBw;
+                const isColorOver = devContractColor > 0 && dInfo.colorUsage > devContractColor;
+
+                const devNotes = monthRecs.map(r => r.notes ? String(r.notes).trim() : '').filter(Boolean);
+                const devParts = [];
+                monthRecs.forEach(r => {
+                    if (r.parts && Array.isArray(r.parts)) {
+                        r.parts.forEach(p => devParts.push({ name: p.name || '부품', quantity: Number(p.quantity) || 1 }));
+                    }
+                });
+                const notesHtml = devNotes.length > 0
+                    ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(devNotes.join(' / '))}</div>`
+                    : '';
+                const partsHtml = devParts.length > 0
+                    ? `<div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:${notesHtml ? '0.25rem' : '0'};">${devParts.map(p => `<span class="badge badge-info" style="font-size:0.7rem; padding:0.12rem 0.35rem;"><i class="fa-solid fa-wrench" style="font-size:0.62rem;"></i> ${escapeHistoryHtml(p.name)}×${p.quantity}</span>`).join('')}</div>`
+                    : '';
+
+                const tr = document.createElement('tr');
+                const monthCellHtml = dIdx === 0
+                    ? `<td${activeDevIds.length > 1 ? ` rowspan="${activeDevIds.length}"` : ''} data-label="연월"><strong>${formatYearMonthFull(m.month)}</strong></td>`
+                    : '';
+
+                tr.innerHTML = `
+                    ${monthCellHtml}
+                    <td data-label="기기 / 점검일">
+                        <div><span class="hist-device-pill">${escapeHistoryHtml(dLabel)}</span>${momInfo.isBaseOnly ? ' <span class="hist-baseline-badge">초기 기준</span>' : ''}</div>
+                        <span style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(latestRec ? latestRec.dateStr : m.latestDate)}</span>
+                        ${monthRecs.length > 1 ? `<span class="badge badge-secondary" style="font-size:0.68rem; margin-left:0.25rem;">${monthRecs.length}건</span>` : ''}
+                    </td>
+                    <td data-label="흑백 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${(Number(dInfo.bwCounter) || 0).toLocaleString()}</td>
+                    <td data-label="흑백 사용량" style="text-align:right; font-weight:600; color:#60a5fa;">
+                        +${dInfo.bwUsage.toLocaleString()}
+                        ${isBwOver ? '<span class="hist-over-badge">초과</span>' : ''}
+                    </td>
+                    <td data-label="컬러 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${(Number(dInfo.colorCounter) || 0).toLocaleString()}</td>
+                    <td data-label="컬러 사용량" style="text-align:right; font-weight:600; color:#c084fc;">
+                        +${dInfo.colorUsage.toLocaleString()}
+                        ${isColorOver ? '<span class="hist-over-badge">초과</span>' : ''}
+                    </td>
+                    <td data-label="월 총 사용량" style="text-align:right;">
+                        <div class="hist-mini-bar-cell">
+                            <strong style="color:var(--text-primary);">${dInfo.totalUsage.toLocaleString()} 매</strong>
+                            <div class="hist-mini-bar-track"><div class="hist-mini-bar-fill" style="width:${barPct}%;"></div></div>
+                        </div>
+                    </td>
+                    <td data-label="전월 대비" style="text-align:center;">${momHtml}</td>
+                    <td data-label="메모 / 교체 부품">${notesHtml}${partsHtml || (notesHtml ? '' : '<span style="color:var(--text-muted);">-</span>')}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+        });
+    } else {
+        const maxMonthTotal = Math.max(...data.monthlySeries.map(m => m.totalUsage), 1);
+
+        displayRows.forEach(m => {
+            const barPct = Math.round((m.totalUsage / maxMonthTotal) * 100);
+            let momHtml = '<span class="hist-mom-badge hist-mom-flat">-</span>';
+            if (m.momDiff !== null) {
+                if (m.momDiff > 0) {
+                    const pctText = m.momPct !== null ? `+${m.momPct.toFixed(1)}%` : `+${m.momDiff.toLocaleString()}`;
+                    momHtml = `<span class="hist-mom-badge hist-mom-up" title="+${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-up"></i> ${pctText}</span>`;
+                } else if (m.momDiff < 0) {
+                    const pctText = m.momPct !== null ? `${m.momPct.toFixed(1)}%` : `${m.momDiff.toLocaleString()}`;
+                    momHtml = `<span class="hist-mom-badge hist-mom-down" title="${m.momDiff.toLocaleString()}매"><i class="fa-solid fa-caret-down"></i> ${pctText}</span>`;
+                } else {
+                    momHtml = '<span class="hist-mom-badge hist-mom-flat">0.0%</span>';
+                }
             }
-        }
 
-        const partsHtml = m.parts.length > 0
-            ? `<div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:${m.notes.length > 0 ? '0.25rem' : '0'};">${m.parts.map(p => `<span class="badge badge-info" style="font-size:0.7rem; padding:0.12rem 0.35rem;"><i class="fa-solid fa-wrench" style="font-size:0.62rem;"></i> ${escapeHistoryHtml(p.name)}×${p.quantity}</span>`).join('')}</div>`
-            : '';
-        const notesHtml = m.notes.length > 0
-            ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(m.notes.join(' / '))}</div>`
-            : '';
+            const partsHtml = m.parts.length > 0
+                ? `<div style="display:flex; flex-wrap:wrap; gap:0.25rem; margin-top:${m.notes.length > 0 ? '0.25rem' : '0'};">${m.parts.map(p => `<span class="badge badge-info" style="font-size:0.7rem; padding:0.12rem 0.35rem;"><i class="fa-solid fa-wrench" style="font-size:0.62rem;"></i> ${escapeHistoryHtml(p.name)}×${p.quantity}</span>`).join('')}</div>`
+                : '';
+            const notesHtml = m.notes.length > 0
+                ? `<div style="font-size:0.78rem; color:var(--text-secondary);">${escapeHistoryHtml(m.notes.join(' / '))}</div>`
+                : '';
 
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td data-label="연월">
-                <strong>${formatYearMonthFull(m.month)}</strong>
-                ${m.isBaselineOnly ? '<span class="hist-baseline-badge">초기 기준</span>' : ''}
-            </td>
-            <td data-label="점검일">
-                <span style="font-size:0.84rem; color:var(--text-secondary);">${escapeHistoryHtml(m.latestDate)}</span>
-                ${m.records.length > 1 ? `<span class="badge badge-secondary" style="font-size:0.68rem; margin-left:0.25rem;">${m.records.length}건</span>` : ''}
-            </td>
-            <td data-label="흑백 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.bwCounter.toLocaleString()}</td>
-            <td data-label="흑백 사용량" style="text-align:right; font-weight:600; color:#60a5fa;">
-                +${m.bwUsage.toLocaleString()}
-                ${m.isBwOver ? '<span class="hist-over-badge">초과</span>' : ''}
-            </td>
-            <td data-label="컬러 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.colorCounter.toLocaleString()}</td>
-            <td data-label="컬러 사용량" style="text-align:right; font-weight:600; color:#c084fc;">
-                +${m.colorUsage.toLocaleString()}
-                ${m.isColorOver ? '<span class="hist-over-badge">초과</span>' : ''}
-            </td>
-            <td data-label="월 총 사용량" style="text-align:right;">
-                <div class="hist-mini-bar-cell">
-                    <strong style="color:var(--text-primary);">${m.totalUsage.toLocaleString()} 매</strong>
-                    <div class="hist-mini-bar-track"><div class="hist-mini-bar-fill" style="width:${barPct}%;"></div></div>
-                </div>
-            </td>
-            <td data-label="전월 대비" style="text-align:center;">${momHtml}</td>
-            <td data-label="메모 / 교체 부품">${notesHtml}${partsHtml || (notesHtml ? '' : '<span style="color:var(--text-muted);">-</span>')}</td>
-        `;
-        tbody.appendChild(tr);
-    });
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td data-label="연월">
+                    <strong>${formatYearMonthFull(m.month)}</strong>
+                    ${m.isBaselineOnly ? '<span class="hist-baseline-badge">초기 기준</span>' : ''}
+                </td>
+                <td data-label="점검일">
+                    <span style="font-size:0.84rem; color:var(--text-secondary);">${escapeHistoryHtml(m.latestDate)}</span>
+                    ${m.records.length > 1 ? `<span class="badge badge-secondary" style="font-size:0.68rem; margin-left:0.25rem;">${m.records.length}건</span>` : ''}
+                </td>
+                <td data-label="흑백 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.bwCounter.toLocaleString()}</td>
+                <td data-label="흑백 사용량" style="text-align:right; font-weight:600; color:#60a5fa;">
+                    +${m.bwUsage.toLocaleString()}
+                    ${m.isBwOver ? '<span class="hist-over-badge">초과</span>' : ''}
+                </td>
+                <td data-label="컬러 카운터" style="text-align:right; font-family:monospace; color:var(--text-secondary);">${m.colorCounter.toLocaleString()}</td>
+                <td data-label="컬러 사용량" style="text-align:right; font-weight:600; color:#c084fc;">
+                    +${m.colorUsage.toLocaleString()}
+                    ${m.isColorOver ? '<span class="hist-over-badge">초과</span>' : ''}
+                </td>
+                <td data-label="월 총 사용량" style="text-align:right;">
+                    <div class="hist-mini-bar-cell">
+                        <strong style="color:var(--text-primary);">${m.totalUsage.toLocaleString()} 매</strong>
+                        <div class="hist-mini-bar-track"><div class="hist-mini-bar-fill" style="width:${barPct}%;"></div></div>
+                    </div>
+                </td>
+                <td data-label="전월 대비" style="text-align:center;">${momHtml}</td>
+                <td data-label="메모 / 교체 부품">${notesHtml}${partsHtml || (notesHtml ? '' : '<span style="color:var(--text-muted);">-</span>')}</td>
+            `;
+            tbody.appendChild(tr);
+        });
+    }
 
     // Footer: Period Total & Monthly Average
     const avgLabelSuffix = data.excludedBaselineCount > 0 ? ` (기준월 제외 ${data.avgMonthCount}개월)` : ` (${data.avgMonthCount}개월)`;
