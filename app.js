@@ -1706,13 +1706,15 @@ function exportAnalyticsCsv() {
 
 function renderCustomersTable() {
     const tbody = document.getElementById('customersTbody');
+    if (!tbody) return;
     tbody.innerHTML = '';
 
-    const query = document.getElementById('customerSearchInput').value.toLowerCase().trim();
+    const searchInput = document.getElementById('customerSearchInput');
+    const query = searchInput ? searchInput.value.toLowerCase().trim() : '';
     
     // Filter customers
     const filtered = state.customers.filter(c => {
-        const queryMatchName = c.name.toLowerCase().includes(query);
+        const queryMatchName = (c.name || '').toLowerCase().includes(query);
         const queryMatchDevice = c.devices && c.devices.some(d => 
             (d.model && d.model.toLowerCase().includes(query)) || 
             (d.serial && d.serial.toLowerCase().includes(query)) ||
@@ -1722,7 +1724,7 @@ function renderCustomersTable() {
     });
 
     // Sort alphabetically (가나다 순)
-    filtered.sort((a, b) => a.name.localeCompare(b.name, 'ko', { sensitivity: 'base' }));
+    filtered.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko', { sensitivity: 'base' }));
 
     if (filtered.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; color: var(--text-muted); padding: 3rem 0;">등록된 고객사가 없거나 검색 결과가 없습니다.</td></tr>';
@@ -1731,7 +1733,7 @@ function renderCustomersTable() {
 
     const todayStr = getLocalDateString().substring(0, 7); // "YYYY-MM"
 
-    filtered.forEach(cust => {
+    filtered.forEach((cust, custIdx) => {
         // Find inspections for this customer
         const custInsps = state.inspections.filter(i => String(i.customerId) === String(cust.id));
         
@@ -1747,51 +1749,85 @@ function renderCustomersTable() {
             isInspectedThisMonth = custInsps.some(i => i.date && typeof i.date === 'string' && i.date.startsWith(todayStr));
         }
 
-        let totalBw = 0;
-        let totalColor = 0;
-        let mainModel = '-';
-        let mainSerial = '-';
+        const devices = (cust.devices && cust.devices.length > 0)
+            ? cust.devices
+            : [{
+                name: '',
+                model: cust.copierModel || '-',
+                serial: '-',
+                contractBw: Number(cust.contractBw) || 0,
+                contractColor: Number(cust.contractColor) || 0
+            }];
 
-        if (cust.devices && cust.devices.length > 0) {
-            const firstDev = cust.devices[0];
-            mainModel = firstDev.model || '-';
-            mainSerial = firstDev.serial || '-';
-            if (cust.devices.length > 1) {
-                mainModel += ` 외 ${cust.devices.length - 1}대`;
+        const deviceCount = devices.length;
+        const isLastCustomer = custIdx === filtered.length - 1;
+        const rowspanAttr = deviceCount > 1 ? ` rowspan="${deviceCount}"` : '';
+
+        const statusHtml = cust.isMonthlyInspection === false
+            ? '<span class="badge badge-secondary"><i class="fa-solid fa-circle-minus"></i> 제외</span>'
+            : (isInspectedThisMonth 
+                ? '<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> 완료</span>' 
+                : '<span class="badge badge-warning"><i class="fa-solid fa-circle-minus"></i> 예정</span>');
+
+        const safeCustId = escapeHistoryHtml(String(cust.id));
+        const safeCustName = escapeHistoryHtml(cust.name || '-');
+        const safeContact = escapeHistoryHtml(cust.contact || '-');
+        const safeLastDate = escapeHistoryHtml(lastInspectionDate || '-');
+
+        devices.forEach((dev, devIdx) => {
+            const rawModel = dev && dev.model ? String(dev.model).trim() : '';
+            const rawName = dev && dev.name ? String(dev.name).trim() : '';
+            const displayModel = rawModel || rawName || '-';
+            const showSubName = deviceCount > 1 && rawModel && rawName && rawName !== '복사기 RT' && rawName !== '복사기 기본' && rawName !== rawModel;
+            const modelHtml = `<span style="font-weight:500;">${escapeHistoryHtml(displayModel)}</span>${showSubName ? `<span class="customer-device-subname">${escapeHistoryHtml(rawName)}</span>` : ''}`;
+
+            const devBw = Number(dev && dev.contractBw) || 0;
+            const devColor = Number(dev && dev.contractColor) || 0;
+            const devSerial = (dev && dev.serial && String(dev.serial).trim()) ? String(dev.serial).trim() : '-';
+
+            const labelSuffix = deviceCount > 1 ? ` (${devIdx + 1})` : '';
+            const serialLabel = deviceCount > 1 ? `일련번호 (${devIdx + 1})` : '일련번호(S/N)';
+
+            const deviceCellsHtml = `
+                <td class="customer-device-cell" data-label="보유 기기${labelSuffix}">${modelHtml}</td>
+                <td class="customer-device-cell" data-label="계약 흑백${labelSuffix}"><span style="font-weight: 500; white-space: nowrap;">${devBw.toLocaleString()} 매</span></td>
+                <td class="customer-device-cell" data-label="계약 컬러${labelSuffix}"><span style="font-weight: 500; color: #c084fc; white-space: nowrap;">${devColor.toLocaleString()} 매</span></td>
+                <td class="customer-device-cell" data-label="${serialLabel}"><code style="color:var(--text-secondary); font-family: monospace;">${escapeHistoryHtml(devSerial)}</code></td>
+            `;
+
+            const tr = document.createElement('tr');
+            if (deviceCount === 1) {
+                tr.className = 'customer-row-single';
+            } else if (devIdx === 0) {
+                tr.className = 'customer-group-row customer-group-first' + (isLastCustomer ? ' customer-is-last-group' : '');
+            } else if (devIdx === deviceCount - 1) {
+                tr.className = 'customer-group-row customer-group-sub customer-group-last';
+            } else {
+                tr.className = 'customer-group-row customer-group-sub';
             }
-            
-            cust.devices.forEach(d => {
-                totalBw += (d.contractBw || 0);
-                totalColor += (d.contractColor || 0);
-            });
-        }
 
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td data-label="고객사명"><span style="font-weight: 600; font-size:1rem; cursor:pointer; color:var(--primary);" onclick="openDetailModal('${cust.id}')">${cust.name}</span></td>
-            <td data-label="보유 기기"><span style="font-weight:500;">${mainModel}</span></td>
-            <td data-label="계약 흑백"><span style="font-weight: 500;">${totalBw.toLocaleString()} 매</span></td>
-            <td data-label="계약 컬러"><span style="font-weight: 500; color: #c084fc;">${totalColor.toLocaleString()} 매</span></td>
-            <td data-label="일련번호(S/N)"><code style="color:var(--text-secondary); font-family: monospace;">${mainSerial}</code></td>
-            <td data-label="연락처">${cust.contact || '-'}</td>
-            <td data-label="최근 점검일">${lastInspectionDate}</td>
-            <td data-label="점검 여부">
-                ${cust.isMonthlyInspection === false
-                    ? '<span class="badge badge-secondary"><i class="fa-solid fa-circle-minus"></i> 제외</span>'
-                    : (isInspectedThisMonth 
-                        ? '<span class="badge badge-success"><i class="fa-solid fa-circle-check"></i> 완료</span>' 
-                        : '<span class="badge badge-warning"><i class="fa-solid fa-circle-minus"></i> 예정</span>')}
-            </td>
-            <td data-label="관리">
-                <div style="display:flex; gap:0.35rem;">
-                    <button class="btn-icon btn-secondary" onclick="openCustomerHistory('${cust.id}')" title="카운트 히스토리 · 사용량 추이"><i class="fa-solid fa-chart-line" style="color: #34d399;"></i></button>
-                    <button class="btn-icon btn-secondary" onclick="openDetailModal('${cust.id}')" title="상세 정보"><i class="fa-solid fa-eye" style="color: var(--primary);"></i></button>
-                    <button class="btn-icon btn-secondary" onclick="openCustomerModal('${cust.id}')" title="수정"><i class="fa-solid fa-pen-to-square" style="color: var(--warning);"></i></button>
-                    <button class="btn-icon btn-danger" onclick="deleteCustomer('${cust.id}')" title="삭제"><i class="fa-solid fa-trash"></i></button>
-                </div>
-            </td>
-        `;
-        tbody.appendChild(tr);
+            if (devIdx === 0) {
+                tr.innerHTML = `
+                    <td${rowspanAttr} data-label="고객사명"><span style="font-weight: 600; font-size:1rem; cursor:pointer; color:var(--primary);" onclick="openDetailModal('${safeCustId}')">${safeCustName}</span></td>
+                    ${deviceCellsHtml}
+                    <td${rowspanAttr} data-label="연락처">${safeContact}</td>
+                    <td${rowspanAttr} data-label="최근 점검일">${safeLastDate}</td>
+                    <td${rowspanAttr} data-label="점검 여부">${statusHtml}</td>
+                    <td${rowspanAttr} data-label="관리">
+                        <div style="display:flex; gap:0.35rem;">
+                            <button class="btn-icon btn-secondary" onclick="openCustomerHistory('${safeCustId}')" title="카운트 히스토리 · 사용량 추이"><i class="fa-solid fa-chart-line" style="color: #34d399;"></i></button>
+                            <button class="btn-icon btn-secondary" onclick="openDetailModal('${safeCustId}')" title="상세 정보"><i class="fa-solid fa-eye" style="color: var(--primary);"></i></button>
+                            <button class="btn-icon btn-secondary" onclick="openCustomerModal('${safeCustId}')" title="수정"><i class="fa-solid fa-pen-to-square" style="color: var(--warning);"></i></button>
+                            <button class="btn-icon btn-danger" onclick="deleteCustomer('${safeCustId}')" title="삭제"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    </td>
+                `;
+            } else {
+                tr.innerHTML = deviceCellsHtml;
+            }
+
+            tbody.appendChild(tr);
+        });
     });
 }
 

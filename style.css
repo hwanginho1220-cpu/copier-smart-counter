@@ -2915,3 +2915,63 @@ select.form-control option {
         display: table-footer-group;
     }
 }
+
+/* ==========================================
+   CUSTOMER MULTI-DEVICE TABLE ROWS
+   ========================================== */
+tr.customer-group-row td.customer-device-cell {
+    padding-top: 0.72rem;
+    padding-bottom: 0.72rem;
+}
+
+tr.customer-group-first td.customer-device-cell,
+tr.customer-group-sub:not(.customer-group-last) td.customer-device-cell {
+    border-bottom: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+tr.customer-group-last td.customer-device-cell,
+tr.customer-group-first td[rowspan] {
+    border-bottom: 1px solid var(--border-color);
+}
+
+tr.customer-is-last-group td[rowspan] {
+    border-bottom: none;
+}
+
+.customer-device-subname {
+    display: inline-block;
+    margin-left: 0.4rem;
+    padding: 0.1rem 0.4rem;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 4px;
+    vertical-align: middle;
+}
+
+@media (max-width: 768px) {
+    #customersView table tr.customer-group-first {
+        margin-bottom: 0;
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.14);
+    }
+
+    #customersView table tr.customer-group-sub {
+        margin-top: 0;
+        margin-bottom: 0;
+        border-top: none;
+        border-radius: 0;
+        background: rgba(56, 189, 248, 0.03);
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.14);
+    }
+
+    #customersView table tr.customer-group-sub.customer-group-last {
+        margin-bottom: 1.25rem;
+        border-bottom: 1px solid var(--border-color);
+        border-bottom-left-radius: var(--radius-md);
+        border-bottom-right-radius: var(--radius-md);
+    }
+}
