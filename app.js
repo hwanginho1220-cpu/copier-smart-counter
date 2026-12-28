@@ -1265,80 +1265,146 @@ function renderUsageChart() {
 }
 
 // --- UI Rendering: Analytics & Statistics ---
-function renderAnalytics() {
-    try {
-        const totalCustomers = state.customers.length;
-        const targetCustomers = state.customers.filter(c => c.isMonthlyInspection !== false);
-        
-        let totalBwUsage = 0;
-        let totalColorUsage = 0;
-        const custStats = {};
-        const monthlyStats = {};
-        const replacedParts = {};
-        
-        // Initialize customer stats map
-        state.customers.forEach(c => {
-            let modelStr = '-';
-            if (c.devices && c.devices.length > 0) {
-                modelStr = c.devices[0].model || '미지정';
-                if (c.devices.length > 1) modelStr += ` 외 ${c.devices.length - 1}대`;
-            } else if (c.copierModel) {
-                modelStr = c.copierModel;
-            }
-            custStats[String(c.id)] = {
-                id: c.id,
-                name: c.name,
-                model: modelStr,
+function buildAnalyticsDataset() {
+    let totalBwUsage = 0;
+    let totalColorUsage = 0;
+    const deviceStatsMap = {};
+    const customerDeviceMeta = {};
+    const monthlyStats = {};
+    const replacedParts = {};
+    let totalDevicesCount = 0;
+
+    // Initialize per-device stats map
+    state.customers.forEach(c => {
+        const cid = String(c.id);
+        const devices = (c.devices && c.devices.length > 0)
+            ? c.devices
+            : [{
+                id: cid + '-dev1',
+                name: '',
+                model: c.copierModel || '미지정',
+                serial: '',
+                contractBw: Number(c.contractBw) || 0,
+                contractColor: Number(c.contractColor) || 0
+            }];
+
+        const hasMultipleDevices = devices.length > 1;
+        const validDevIds = new Set();
+        let fallbackDevId = '';
+
+        devices.forEach((d, idx) => {
+            const devId = (d && d.id !== undefined && d.id !== null && String(d.id).trim() !== '')
+                ? String(d.id)
+                : `${cid}-dev-${idx}`;
+            if (idx === 0) fallbackDevId = devId;
+            validDevIds.add(devId);
+            totalDevicesCount += 1;
+
+            const rawModel = d && d.model ? String(d.model).trim() : '';
+            const rawName = d && d.name ? String(d.name).trim() : '';
+            const rawSerial = d && d.serial ? String(d.serial).trim() : '';
+            const displayModel = rawModel || rawName || '미지정';
+
+            const key = `${cid}::${devId}`;
+            deviceStatsMap[key] = {
+                key,
+                customerId: c.id,
+                customerName: c.name || '-',
+                deviceId: devId,
+                deviceName: rawName,
+                model: displayModel,
+                serial: rawSerial,
+                hasMultipleDevices,
+                contractBw: Number(d && d.contractBw) || 0,
+                contractColor: Number(d && d.contractColor) || 0,
+                isMonthlyInspection: c.isMonthlyInspection !== false,
+                contact: c.contact || '-',
                 bw: 0,
                 color: 0,
                 total: 0,
                 inspections: 0,
-                latestDate: '',
-                contact: c.contact || '-'
+                latestDate: ''
             };
         });
 
-        // Traverse inspections
-        state.inspections.forEach(i => {
-            const bw = Number(i.bwUsage) || 0;
-            const col = Number(i.colorUsage) || 0;
-            const tot = bw + col;
-            
-            totalBwUsage += bw;
-            totalColorUsage += col;
-            
-            const d = i.date ? String(i.date) : '';
-            const m = d.substring(0, 7);
-            if (m && m.length === 7) {
-                if (!monthlyStats[m]) {
-                    monthlyStats[m] = { bw: 0, color: 0, total: 0, count: 0 };
-                }
-                monthlyStats[m].bw += bw;
-                monthlyStats[m].color += col;
-                monthlyStats[m].total += tot;
-                monthlyStats[m].count += 1;
-            }
+        customerDeviceMeta[cid] = { validDevIds, fallbackDevId };
+    });
 
-            const cid = String(i.customerId);
-            if (custStats[cid]) {
-                custStats[cid].bw += bw;
-                custStats[cid].color += col;
-                custStats[cid].total += tot;
-                custStats[cid].inspections += 1;
-                if (!custStats[cid].latestDate || d > custStats[cid].latestDate) {
-                    custStats[cid].latestDate = d;
+    // Traverse inspections
+    state.inspections.forEach(i => {
+        const bw = Number(i.bwUsage) || 0;
+        const col = Number(i.colorUsage) || 0;
+        const tot = bw + col;
+
+        totalBwUsage += bw;
+        totalColorUsage += col;
+
+        const d = i.date ? String(i.date) : '';
+        const m = d.substring(0, 7);
+        if (m && m.length === 7) {
+            if (!monthlyStats[m]) {
+                monthlyStats[m] = { bw: 0, color: 0, total: 0, count: 0 };
+            }
+            monthlyStats[m].bw += bw;
+            monthlyStats[m].color += col;
+            monthlyStats[m].total += tot;
+            monthlyStats[m].count += 1;
+        }
+
+        const cid = String(i.customerId);
+        const meta = customerDeviceMeta[cid];
+        if (meta) {
+            let resolvedDevId = (i.deviceId !== undefined && i.deviceId !== null && String(i.deviceId).trim() !== '')
+                ? String(i.deviceId)
+                : meta.fallbackDevId;
+            if (!meta.validDevIds.has(resolvedDevId)) {
+                resolvedDevId = meta.fallbackDevId;
+            }
+            const stat = deviceStatsMap[`${cid}::${resolvedDevId}`];
+            if (stat) {
+                stat.bw += bw;
+                stat.color += col;
+                stat.total += tot;
+                stat.inspections += 1;
+                if (!stat.latestDate || d > stat.latestDate) {
+                    stat.latestDate = d;
                 }
             }
+        }
 
-            // Parts
-            if (i.parts && Array.isArray(i.parts)) {
-                i.parts.forEach(p => {
-                    const pname = p.name ? String(p.name) : '부품';
-                    const qty = Number(p.quantity) || 1;
-                    replacedParts[pname] = (replacedParts[pname] || 0) + qty;
-                });
-            }
-        });
+        // Parts
+        if (i.parts && Array.isArray(i.parts)) {
+            i.parts.forEach(p => {
+                const pname = p.name ? String(p.name) : '부품';
+                const qty = Number(p.quantity) || 1;
+                replacedParts[pname] = (replacedParts[pname] || 0) + qty;
+            });
+        }
+    });
+
+    return {
+        totalDevicesCount,
+        totalBwUsage,
+        totalColorUsage,
+        deviceStatsList: Object.values(deviceStatsMap),
+        monthlyStats,
+        replacedParts
+    };
+}
+
+function renderAnalytics() {
+    try {
+        const totalCustomers = state.customers.length;
+        const targetCustomers = state.customers.filter(c => c.isMonthlyInspection !== false);
+
+        const {
+            totalDevicesCount,
+            totalBwUsage,
+            totalColorUsage,
+            deviceStatsList,
+            monthlyStats,
+            replacedParts
+        } = buildAnalyticsDataset();
 
         const totalUsage = totalBwUsage + totalColorUsage;
         const bwPct = totalUsage > 0 ? (totalBwUsage / totalUsage * 100).toFixed(1) : 0;
@@ -1349,7 +1415,7 @@ function renderAnalytics() {
         if (anTotalCustEl) anTotalCustEl.textContent = totalCustomers.toLocaleString();
         
         const anTargetDiffEl = document.getElementById('anTargetDiffVal');
-        if (anTargetDiffEl) anTargetDiffEl.textContent = `정기점검 대상: ${targetCustomers.length}개소`;
+        if (anTargetDiffEl) anTargetDiffEl.textContent = `정기점검 대상: ${targetCustomers.length}개소 · 총 기기 ${totalDevicesCount}대`;
 
         const anTotalUsageEl = document.getElementById('anTotalUsageVal');
         if (anTotalUsageEl) anTotalUsageEl.textContent = totalUsage.toLocaleString();
@@ -1372,14 +1438,14 @@ function renderAnalytics() {
         // 2. Render Charts
         renderAnalyticsCharts(monthlyStats, totalBwUsage, totalColorUsage);
 
-        // 3. Render Top 15 Customer Ranking Table
-        renderAnalyticsRanking(Object.values(custStats));
+        // 3. Render Per-Device Ranking Table
+        renderAnalyticsRanking(deviceStatsList);
 
         // 4. Render Top Parts
         renderAnalyticsParts(replacedParts);
 
-        // 5. Render Uninspected Current Month
-        renderAnalyticsUninspected(Object.values(custStats));
+        // 5. Render Uninspected Devices Current Month
+        renderAnalyticsUninspected(deviceStatsList);
 
     } catch (err) {
         console.error("통계 분석 렌더링 중 오류:", err);
@@ -1507,12 +1573,15 @@ function renderAnalyticsCharts(monthlyStats, totalBw, totalColor) {
     }
 }
 
-function renderAnalyticsRanking(custStatsList) {
+function renderAnalyticsRanking(deviceStatsList) {
     const tbody = document.getElementById('anCustomerRankingTbody');
     if (!tbody) return;
     tbody.innerHTML = '';
 
-    const sorted = [...custStatsList].sort((a, b) => b.total - a.total).slice(0, 15);
+    const sorted = [...deviceStatsList].sort((a, b) => {
+        if (b.total !== a.total) return b.total - a.total;
+        return (a.customerName || '').localeCompare(b.customerName || '', 'ko', { sensitivity: 'base' });
+    });
 
     if (sorted.length === 0) {
         tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:2rem;">데이터가 없습니다.</td></tr>';
@@ -1528,21 +1597,36 @@ function renderAnalyticsRanking(custStatsList) {
         else if (idx === 1) rankBadge = `<span class="badge" style="background:rgba(148,163,184,0.2); color:#cbd5e1; border:1px solid rgba(148,163,184,0.4);">2</span>`;
         else if (idx === 2) rankBadge = `<span class="badge" style="background:rgba(180,83,9,0.2); color:#fdba74; border:1px solid rgba(180,83,9,0.4);">3</span>`;
 
+        const safeCustId = escapeHistoryHtml(String(item.customerId));
+        const safeDevId = escapeHistoryHtml(String(item.deviceId));
+        const safeCustName = escapeHistoryHtml(item.customerName || '-');
+        const safeModel = escapeHistoryHtml(item.model || '미지정');
+        const showSubName = item.hasMultipleDevices && item.deviceName && item.deviceName !== '복사기 RT' && item.deviceName !== '복사기 기본' && item.deviceName !== item.model;
+        const subNameHtml = showSubName ? `<span class="customer-device-subname">${escapeHistoryHtml(item.deviceName)}</span>` : '';
+        const serialHtml = (item.hasMultipleDevices && item.serial)
+            ? `<div style="font-size:0.72rem; color:var(--text-muted); font-family:monospace; margin-top:0.15rem;">${escapeHistoryHtml(item.serial)}</div>`
+            : '';
+
         tr.innerHTML = `
-            <td style="text-align:center;">${rankBadge}</td>
-            <td>
+            <td data-label="순위" style="text-align:center;">${rankBadge}</td>
+            <td data-label="고객사명">
                 <div style="display:flex; align-items:center; gap:0.45rem;">
-                    <strong style="color:var(--text-primary); cursor:pointer;" onclick="openCustomerHistory('${item.id}')" title="카운트 히스토리 · 추이 보기">${item.name}</strong>
-                    <button type="button" class="btn-icon btn-secondary" style="padding:0.18rem 0.38rem; font-size:0.72rem;" onclick="openCustomerHistory('${item.id}')" title="카운트 히스토리 분석">
+                    <strong style="color:var(--text-primary); cursor:pointer;" onclick="openCustomerHistory('${safeCustId}', '${safeDevId}')" title="이 기기의 카운트 히스토리 · 추이 보기">${safeCustName}</strong>
+                    <button type="button" class="btn-icon btn-secondary" style="padding:0.18rem 0.38rem; font-size:0.72rem;" onclick="openCustomerHistory('${safeCustId}', '${safeDevId}')" title="이 기기의 카운트 히스토리 분석">
                         <i class="fa-solid fa-chart-line" style="color:#34d399;"></i>
                     </button>
                 </div>
             </td>
-            <td><span style="font-size:0.85rem; color:var(--text-secondary);">${item.model}</span></td>
-            <td style="text-align:right;"><strong style="color:var(--primary);">${item.total.toLocaleString()}</strong></td>
-            <td style="text-align:right; color:#60a5fa;">${item.bw.toLocaleString()}</td>
-            <td style="text-align:right; color:#c084fc;">${item.color.toLocaleString()}</td>
-            <td style="text-align:center;">
+            <td data-label="기종">
+                <div>
+                    <span style="font-size:0.85rem; color:var(--text-secondary);">${safeModel}</span>${subNameHtml}
+                    ${serialHtml}
+                </div>
+            </td>
+            <td data-label="총 출력량" style="text-align:right;"><strong style="color:var(--primary);">${item.total.toLocaleString()}</strong></td>
+            <td data-label="흑백" style="text-align:right; color:#60a5fa;">${item.bw.toLocaleString()}</td>
+            <td data-label="컬러" style="text-align:right; color:#c084fc;">${item.color.toLocaleString()}</td>
+            <td data-label="컬러비율" style="text-align:center;">
                 <span class="badge ${colorRatio > 60 ? 'badge-danger' : (colorRatio > 30 ? 'badge-info' : 'badge-secondary')}" style="font-size:0.75rem;">
                     ${colorRatio}%
                 </span>
@@ -1583,7 +1667,7 @@ function renderAnalyticsParts(replacedParts) {
     });
 }
 
-function renderAnalyticsUninspected(custStatsList) {
+function renderAnalyticsUninspected(deviceStatsList) {
     const container = document.getElementById('anUninspectedMiniList');
     const badge = document.getElementById('anUninspectedBadge');
     if (!container) return;
@@ -1591,30 +1675,43 @@ function renderAnalyticsUninspected(custStatsList) {
 
     const currentYearMonth = getLocalDateString().substring(0, 7);
 
-    // Filter target customers who haven't been inspected this month
-    const uninspected = state.customers.filter(c => {
-        if (c.isMonthlyInspection === false) return false;
-        const stat = custStatsList.find(s => String(s.id) === String(c.id));
-        return !stat || !stat.latestDate || !stat.latestDate.startsWith(currentYearMonth);
-    });
+    // Filter target devices that haven't been inspected this month
+    const uninspected = deviceStatsList
+        .filter(item => {
+            if (item.isMonthlyInspection === false) return false;
+            return !item.latestDate || !item.latestDate.startsWith(currentYearMonth);
+        })
+        .sort((a, b) => {
+            const cmp = (a.customerName || '').localeCompare(b.customerName || '', 'ko', { sensitivity: 'base' });
+            if (cmp !== 0) return cmp;
+            return (a.model || '').localeCompare(b.model || '', 'ko', { sensitivity: 'base' });
+        });
 
     if (badge) {
-        badge.textContent = `${uninspected.length}개소`;
+        badge.textContent = `${uninspected.length}대`;
     }
 
     if (uninspected.length === 0) {
-        container.innerHTML = '<div style="text-align:center; padding:1rem; color:var(--success); font-size:0.85rem;"><i class="fa-solid fa-circle-check"></i> 이번 달 모든 대상 업체의 점검이 완료되었습니다!</div>';
+        container.innerHTML = '<div style="text-align:center; padding:1rem; color:var(--success); font-size:0.85rem;"><i class="fa-solid fa-circle-check"></i> 이번 달 모든 대상 기기의 점검이 완료되었습니다!</div>';
         return;
     }
 
-    uninspected.slice(0, 8).forEach(c => {
-        const stat = custStatsList.find(s => String(s.id) === String(c.id));
-        const latest = stat && stat.latestDate ? stat.latestDate : '기록 없음';
+    uninspected.slice(0, 8).forEach(item => {
+        const latest = item.latestDate ? item.latestDate : '기록 없음';
+        const safeCustId = escapeHistoryHtml(String(item.customerId));
+        const safeCustName = escapeHistoryHtml(item.customerName || '-');
+        const safeModel = escapeHistoryHtml(item.model || '미지정');
+        const showSubName = item.hasMultipleDevices && item.deviceName && item.deviceName !== '복사기 RT' && item.deviceName !== '복사기 기본' && item.deviceName !== item.model;
+        const devLabel = showSubName ? `${safeModel} (${escapeHistoryHtml(item.deviceName)})` : safeModel;
+
         const row = document.createElement('div');
-        row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding:0.4rem 0.6rem; background:rgba(255,255,255,0.02); border:1px solid var(--border-color); border-radius:6px; font-size:0.82rem;';
+        row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:0.5rem; padding:0.45rem 0.6rem; background:rgba(255,255,255,0.02); border:1px solid var(--border-color); border-radius:6px; font-size:0.82rem;';
         row.innerHTML = `
-            <span style="font-weight:600; color:var(--text-primary); cursor:pointer;" onclick="openDetailModal('${c.id}')">${c.name}</span>
-            <span style="color:var(--text-secondary); font-size:0.75rem;">최근: ${latest}</span>
+            <div style="display:flex; flex-direction:column; min-width:0;">
+                <span style="font-weight:600; color:var(--text-primary); cursor:pointer;" onclick="openDetailModal('${safeCustId}')">${safeCustName}</span>
+                <span style="font-size:0.72rem; color:var(--text-muted);">${devLabel}</span>
+            </div>
+            <span style="color:var(--text-secondary); font-size:0.75rem; white-space:nowrap;">최근: ${escapeHistoryHtml(latest)}</span>
         `;
         container.appendChild(row);
     });
@@ -1622,64 +1719,33 @@ function renderAnalyticsUninspected(custStatsList) {
     if (uninspected.length > 8) {
         const more = document.createElement('div');
         more.style.cssText = 'text-align:center; font-size:0.75rem; color:var(--text-muted); padding-top:0.3rem;';
-        more.textContent = `... 외 ${uninspected.length - 8}개소 미점검`;
+        more.textContent = `... 외 ${uninspected.length - 8}대 미점검`;
         container.appendChild(more);
     }
 }
 
 function exportAnalyticsCsv() {
     try {
-        const custStats = {};
-        state.customers.forEach(c => {
-            let modelStr = '-';
-            if (c.devices && c.devices.length > 0) {
-                modelStr = c.devices[0].model || '미지정';
-            } else if (c.copierModel) {
-                modelStr = c.copierModel;
-            }
-            custStats[String(c.id)] = {
-                name: c.name,
-                model: modelStr,
-                contact: c.contact || '-',
-                bw: 0,
-                color: 0,
-                total: 0,
-                inspections: 0,
-                latestDate: '-'
-            };
-        });
-
-        state.inspections.forEach(i => {
-            const cid = String(i.customerId);
-            if (custStats[cid]) {
-                const bw = Number(i.bwUsage) || 0;
-                const col = Number(i.colorUsage) || 0;
-                custStats[cid].bw += bw;
-                custStats[cid].color += col;
-                custStats[cid].total += (bw + col);
-                custStats[cid].inspections += 1;
-                const d = i.date ? String(i.date) : '';
-                if (!custStats[cid].latestDate || custStats[cid].latestDate === '-' || d > custStats[cid].latestDate) {
-                    custStats[cid].latestDate = d;
-                }
-            }
-        });
-
-        const sorted = Object.values(custStats).sort((a, b) => b.total - a.total);
-        let csvContent = '\uFEFF순위,고객사명,복사기모델,총출력량,흑백사용량,컬러사용량,컬러비율(%),점검횟수,최근점검일,연락처\n';
+        const { deviceStatsList } = buildAnalyticsDataset();
+        const sorted = [...deviceStatsList].sort((a, b) => b.total - a.total);
+        let csvContent = '\uFEFF순위,고객사명,품목명,복사기모델,일련번호(S/N),계약흑백,계약컬러,총출력량,흑백사용량,컬러사용량,컬러비율(%),점검횟수,최근점검일,연락처\n';
         
         sorted.forEach((item, idx) => {
             const colorPct = item.total > 0 ? (item.color / item.total * 100).toFixed(1) : 0;
             const row = [
                 idx + 1,
-                `"${(item.name || '').replace(/"/g, '""')}"`,
+                `"${(item.customerName || '').replace(/"/g, '""')}"`,
+                `"${(item.deviceName || '').replace(/"/g, '""')}"`,
                 `"${(item.model || '').replace(/"/g, '""')}"`,
+                `"${(item.serial || '-').replace(/"/g, '""')}"`,
+                item.contractBw,
+                item.contractColor,
                 item.total,
                 item.bw,
                 item.color,
                 colorPct,
                 item.inspections,
-                item.latestDate,
+                item.latestDate || '-',
                 `"${(item.contact || '').replace(/"/g, '""')}"`
             ];
             csvContent += row.join(',') + '\n';
@@ -1690,7 +1756,7 @@ function exportAnalyticsCsv() {
         const a = document.createElement('a');
         a.href = url;
         const todayStr = getLocalDateString();
-        a.download = `스마트카운터_고객사별_출력통계_${todayStr}.csv`;
+        a.download = `스마트카운터_기기별_출력통계_${todayStr}.csv`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -5426,10 +5492,10 @@ function updateHistoryTableTabsUI() {
     if (recordsPanel) recordsPanel.style.display = historyState.activeTab === 'records' ? 'block' : 'none';
 }
 
-function openCustomerHistory(customerId) {
+function openCustomerHistory(customerId, deviceId = 'all') {
     if (customerId !== undefined && customerId !== null) {
         historyState.customerId = String(customerId);
-        historyState.deviceId = 'all';
+        historyState.deviceId = (deviceId !== undefined && deviceId !== null && deviceId !== '') ? String(deviceId) : 'all';
     }
     const searchInput = document.getElementById('historyCustomerSearch');
     if (searchInput) searchInput.value = '';
