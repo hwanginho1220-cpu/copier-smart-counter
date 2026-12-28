@@ -2975,3 +2975,75 @@ tr.customer-is-last-group td[rowspan] {
         border-bottom-right-radius: var(--radius-md);
     }
 }
+
+/* ==========================================
+   MONTHLY TREND CHART CONTROLS (PER-DEVICE)
+   ========================================== */
+.chart-card-header-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.chart-header-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.chart-mini-select {
+    width: auto !important;
+    min-width: 150px;
+    max-width: 240px;
+    padding: 0.32rem 0.65rem !important;
+    font-size: 0.8rem !important;
+    height: 32px;
+    margin-bottom: 0 !important;
+}
+
+.chart-mode-pills {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+}
+
+.chart-mode-pill {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.76rem;
+    font-weight: 600;
+    padding: 0.28rem 0.65rem;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.chart-mode-pill:hover {
+    color: var(--text-primary);
+}
+
+.chart-mode-pill.active {
+    background: var(--primary);
+    color: #fff;
+}
+
+@media (max-width: 768px) {
+    .chart-header-controls {
+        width: 100%;
+    }
+    .chart-mini-select {
+        flex: 1;
+        max-width: 100%;
+    }
+}
+
